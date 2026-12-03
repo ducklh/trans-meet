@@ -1,0 +1,1209 @@
+import React, { useEffect, useRef, useState } from "react";
+import { createRoot } from "react-dom/client";
+import { LiveKitRoom, VideoConference } from "@livekit/components-react";
+import "@livekit/components-styles";
+import "./style.css";
+
+const API = import.meta.env.VITE_API_URL || "/api/v1";
+const LIVEKIT_FALLBACK = import.meta.env.VITE_LIVEKIT_URL || "ws://localhost:7880";
+const ACTIVE_ROOM_SESSION_KEY = "trans-meet.active-room-id";
+const ROOM_CHAT_SESSION_KEY = "trans-meet.room-chat";
+const ROOM_ID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+
+type User = { id: string; email: string; emailVerified: boolean };
+type RoomInfo = { id: string; code: string; name: string; realtimeEnabled?: boolean };
+type RoomCaption = {
+  speakerId: string;
+  sourceText: string;
+  sourceLanguage?: string;
+  targetLanguage: string;
+  translatedText: string;
+  createdAt: string;
+};
+type RoomChatMessage = {
+  messageId: string;
+  senderId: string;
+  sourceText: string;
+  sourceLanguage?: string;
+  targetLanguage?: string;
+  translatedText?: string;
+  createdAt: string;
+};
+type UserSession = { id: string; createdAt: string; lastSeenAt: string; expiresAt: string; isCurrent: boolean };
+type TranslationRecord = { id: string; sourceLanguage: string | null; targetLanguage: string; sourceText: string; translatedText: string; provider: string; createdAt: string };
+type ApiFailure = { error?: { code?: string; message?: string } };
+
+function roomChatSessionKey(roomId: string, userId: string): string {
+  return `${ROOM_CHAT_SESSION_KEY}:${userId}:${roomId}`;
+}
+
+function readRoomChatSession(roomId: string, userId: string): RoomChatMessage[] {
+  const key = roomChatSessionKey(roomId, userId);
+  const stored = window.sessionStorage.getItem(key);
+  if (!stored) return [];
+  try {
+    const messages = JSON.parse(stored) as unknown;
+    if (!Array.isArray(messages)) throw new Error("Invalid chat session");
+    const validMessages = messages.filter((message): message is RoomChatMessage =>
+      typeof message === "object" &&
+      message !== null &&
+      typeof message.messageId === "string" &&
+      typeof message.senderId === "string" &&
+      typeof message.sourceText === "string" &&
+      (message.targetLanguage === undefined || typeof message.targetLanguage === "string") &&
+      (message.translatedText === undefined || typeof message.translatedText === "string") &&
+      typeof message.createdAt === "string"
+    );
+    if (validMessages.length !== messages.length) throw new Error("Invalid chat session");
+    return validMessages.slice(-100);
+  } catch {
+    window.sessionStorage.removeItem(key);
+    return [];
+  }
+}
+
+const documentStatusLabels: Record<string, string> = {
+  PENDING_UPLOAD: "Chờ tải lên",
+  FINALIZING: "Đang xác nhận tệp",
+  QUEUED: "Đang chờ xử lý",
+  SCANNING: "Đang quét bảo mật",
+  EXTRACTING: "Đang trích xuất văn bản",
+  TRANSLATING: "Đang dịch",
+  COMPLETED: "Hoàn tất",
+  FAILED: "Thất bại",
+  QUARANTINED: "Đã cách ly",
+  DELETED: "Đã xóa"
+};
+const documentErrorMessages: Record<string, string> = {
+  PROVIDER_NOT_CONFIGURED: "Chưa cấu hình API key của nhà cung cấp dịch.",
+  PROVIDER_UNAVAILABLE: "Nhà cung cấp dịch hiện không khả dụng.",
+  TIMEOUT: "Yêu cầu dịch đã hết thời gian chờ.",
+  MALWARE_DETECTED: "Tệp bị cách ly do phát hiện nội dung độc hại.",
+  CLAMAV_SCAN_FAILED: "Không thể kiểm tra an toàn tệp; tệp không được xử lý.",
+  NO_TEXT: "Không tìm thấy văn bản có thể trích xuất trong tệp.",
+  DOCUMENT_PARSE_FAILED: "Không thể trích xuất văn bản từ tệp."
+};
+
+function App() {
+  const [user, setUser] = useState<User | null>(null);
+  const [csrf, setCsrf] = useState("");
+  const [message, setMessage] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [page, setPage] = useState("translate");
+  const [input, setInput] = useState("");
+  const [sourceLanguage, setSourceLanguage] = useState("auto");
+  const [targetLanguage, setTargetLanguage] = useState("vi");
+  const [translated, setTranslated] = useState("");
+  const [saveHistory, setSaveHistory] = useState(false);
+  const [roomName, setRoomName] = useState("Cuộc họp");
+  const [roomCreatePassword, setRoomCreatePassword] = useState("");
+  const [roomCode, setRoomCode] = useState("");
+  const [roomInviteToken, setRoomInviteToken] = useState(() => new URLSearchParams(window.location.hash.slice(1)).get("invite") || "");
+  const [roomPassword, setRoomPassword] = useState("");
+  const [room, setRoom] = useState<RoomInfo | null>(null);
+  const [roomToken, setRoomToken] = useState("");
+  const [roomUrl, setRoomUrl] = useState(LIVEKIT_FALLBACK);
+  const [isRoomHost, setIsRoomHost] = useState(false);
+  const [roomLocked, setRoomLocked] = useState(false);
+  const [sttConsent, setSttConsent] = useState(false);
+  const [receiveCaptions, setReceiveCaptions] = useState(false);
+  const [meetingSourceLanguage, setMeetingSourceLanguage] = useState("auto");
+  const [meetingTargetLanguage, setMeetingTargetLanguage] = useState("en");
+  const [roomCaptions, setRoomCaptions] = useState<RoomCaption[]>([]);
+  const [roomChat, setRoomChat] = useState<RoomChatMessage[]>([]);
+  const [roomChatStatus, setRoomChatStatus] = useState<"connecting" | "connected" | "disconnected">("connecting");
+  const [chatReconnectAttempt, setChatReconnectAttempt] = useState(0);
+  const [chatDraft, setChatDraft] = useState("");
+  const [chatSending, setChatSending] = useState(false);
+  const [languageSaving, setLanguageSaving] = useState(false);
+  const [microphoneEnabled, setMicrophoneEnabled] = useState(false);
+  const [cameraEnabled, setCameraEnabled] = useState(false);
+  const [mediaConnecting, setMediaConnecting] = useState(false);
+  const [realtimeAvailable, setRealtimeAvailable] = useState(false);
+  const [waitingRoomId, setWaitingRoomId] = useState("");
+  const [pendingMembers, setPendingMembers] = useState<Array<{ userId: string; joinedAt: string }>>([]);
+  const [roomMembers, setRoomMembers] = useState<Array<{ userId: string; role: string }>>([]);
+  const [inviteLink, setInviteLink] = useState("");
+  const [targetFileLanguage, setTargetFileLanguage] = useState("vi");
+  const [documentJob, setDocumentJob] = useState<{ id: string; status: string; progress: number; errorCode?: string | null } | null>(null);
+  const [documentFile, setDocumentFile] = useState<File | null>(null);
+  const [sourceLanguages, setSourceLanguages] = useState<Array<{ code: string; name: string }>>([]);
+  const [targetLanguages, setTargetLanguages] = useState<Array<{ code: string; name: string }>>([]);
+  const [translationProvider, setTranslationProvider] = useState("gemini");
+  const [sessions, setSessions] = useState<UserSession[]>([]);
+  const [sessionsLoading, setSessionsLoading] = useState(false);
+  const [history, setHistory] = useState<TranslationRecord[]>([]);
+  const [historyLoading, setHistoryLoading] = useState(false);
+  const [accountPassword, setAccountPassword] = useState("");
+  const pollRef = useRef<number | undefined>(undefined);
+  const roomChatFeedRef = useRef<HTMLDivElement | null>(null);
+  const csrfRefreshRef = useRef<Promise<string> | null>(null);
+  const sessionRestoreStartedRef = useRef(false);
+  const chatReconnectTimerRef = useRef<number | undefined>(undefined);
+
+  async function refreshCsrfToken(): Promise<string> {
+    if (!csrfRefreshRef.current) {
+      csrfRefreshRef.current = (async () => {
+        const response = await fetch(`${API}/auth/csrf`, { credentials: "include" });
+        const data = await response.json().catch(() => ({})) as { csrfToken?: string; error?: { message?: string } };
+        if (!response.ok || !data.csrfToken) {
+          throw new Error(data.error?.message || `Unable to refresh CSRF token (${response.status})`);
+        }
+        setCsrf(data.csrfToken);
+        return data.csrfToken;
+      })();
+    }
+
+    const pendingRefresh = csrfRefreshRef.current;
+    try {
+      return await pendingRefresh;
+    } finally {
+      if (csrfRefreshRef.current === pendingRefresh) csrfRefreshRef.current = null;
+    }
+  }
+
+  async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
+    const method = (init.method || "GET").toUpperCase();
+    const mutating = ["POST", "PATCH", "DELETE", "PUT"].includes(method);
+    const send = (token: string) => {
+      const headers = new Headers(init.headers);
+      if (init.body && !(init.body instanceof FormData)) headers.set("Content-Type", "application/json");
+      if (mutating && token) headers.set("X-CSRF-Token", token);
+      return fetch(`${API}${path}`, {
+        ...init,
+        headers,
+        credentials: "include"
+      });
+    };
+    const readResponse = async (response: Response) =>
+      (await response.json().catch(() => ({}))) as T & ApiFailure;
+
+    let response = await send(csrf);
+    let data = await readResponse(response);
+    if (
+      !response.ok &&
+      mutating &&
+      data.error?.code === "FORBIDDEN" &&
+      data.error.message === "CSRF token is missing or invalid."
+    ) {
+      response = await send(await refreshCsrfToken());
+      data = await readResponse(response);
+    }
+    if (!response.ok) throw new Error(data.error?.message || `Request failed (${response.status})`);
+    return data;
+  }
+
+  async function refreshSession() {
+    if (sessionRestoreStartedRef.current) return;
+    sessionRestoreStartedRef.current = true;
+    try {
+      const { user: current } = await request<{ user: User }>("/auth/me");
+      setUser(current);
+      const token = await request<{ csrfToken: string }>("/auth/csrf");
+      setCsrf(token.csrfToken);
+      const activeRoomId = window.sessionStorage.getItem(ACTIVE_ROOM_SESSION_KEY);
+      if (activeRoomId && ROOM_ID_PATTERN.test(activeRoomId)) {
+        await enterRoom(activeRoomId);
+      } else if (activeRoomId) {
+        window.sessionStorage.removeItem(ACTIVE_ROOM_SESSION_KEY);
+      }
+    } catch {
+      setUser(null);
+    }
+  }
+
+  useEffect(() => {
+    void refreshSession();
+    void request<{
+      provider: string;
+      sourceLanguages: Array<{ code: string; name: string }>;
+      targetLanguages: Array<{ code: string; name: string }>;
+      autoDetect: boolean;
+    }>("/translations/capabilities")
+      .then((result) => {
+        setSourceLanguages(result.sourceLanguages);
+        setTargetLanguages(result.targetLanguages);
+        setTranslationProvider(result.provider);
+        setSourceLanguage((current) =>
+          result.sourceLanguages.some((language) => language.code === current)
+            ? current
+            : result.autoDetect
+              ? "auto"
+              : result.sourceLanguages[0]?.code || ""
+        );
+        setTargetLanguage((current) =>
+          result.targetLanguages.some((language) => language.code === current)
+            ? current
+            : result.targetLanguages[0]?.code || ""
+        );
+        setTargetFileLanguage((current) =>
+          result.targetLanguages.some((language) => language.code === current)
+            ? current
+            : result.targetLanguages[0]?.code || ""
+        );
+      })
+      .catch((error) => setMessage(error instanceof Error ? error.message : "Không thể tải cấu hình dịch."));
+    return () => window.clearInterval(pollRef.current);
+  }, []);
+
+  useEffect(() => {
+    if (!waitingRoomId) return;
+    const timer = window.setInterval(() => {
+      void request<{ status: string }>(`/rooms/${waitingRoomId}/membership`)
+        .then((membership) => {
+          if (membership.status === "approved") {
+            window.clearInterval(timer);
+            setWaitingRoomId("");
+            void enterRoom(waitingRoomId);
+          } else if (membership.status === "rejected" || membership.status === "kicked" || membership.status === "left") {
+            window.clearInterval(timer);
+            setWaitingRoomId("");
+            setMessage("Yêu cầu tham gia phòng đã bị từ chối.");
+          }
+        })
+        .catch(() => {
+          window.clearInterval(timer);
+          setWaitingRoomId("");
+          setMessage("Không thể kiểm tra trạng thái yêu cầu tham gia.");
+        });
+    }, 2500);
+    return () => window.clearInterval(timer);
+  }, [waitingRoomId]);
+
+  useEffect(() => {
+    if (page !== "meeting" || !room) return;
+    setRoomChatStatus("connecting");
+    let active = true;
+    let ready = false;
+    let timedOut = false;
+    let reconnectScheduled = false;
+    let socket: WebSocket | null = null;
+    let heartbeatTimer: number | undefined;
+    const websocketBase = new URL(API, window.location.origin);
+    websocketBase.protocol = window.location.protocol === "https:" ? "wss:" : "ws:";
+    const scheduleReconnect = () => {
+      if (!active || reconnectScheduled) return;
+      reconnectScheduled = true;
+      const delay = Math.min(1_000 * (2 ** Math.min(chatReconnectAttempt, 4)), 15_000);
+      chatReconnectTimerRef.current = window.setTimeout(() => {
+        if (active) setChatReconnectAttempt((attempt) => attempt + 1);
+      }, delay);
+    };
+    const readyTimeout = window.setTimeout(() => {
+      if (!active || ready) return;
+      timedOut = true;
+      setRoomChatStatus("disconnected");
+      setMessage("Chat chưa kết nối được. Kiểm tra mạng hoặc bấm Thử lại.");
+      socket?.close();
+      scheduleReconnect();
+    }, 10_000);
+    void request<{ ticket: string }>(`/rooms/${room.id}/events-ticket`, { method: "POST" })
+      .then(({ ticket }) => {
+        if (!active || timedOut) return;
+        socket = new WebSocket(
+          `${websocketBase.origin}${websocketBase.pathname.replace(/\/$/, "")}/rooms/${room.id}/events`,
+          ["trans-meet", `trans-meet-ticket.${ticket}`]
+        );
+        socket.onopen = () => {
+          heartbeatTimer = window.setInterval(() => {
+            if (socket?.readyState === WebSocket.OPEN) socket.send("ping");
+          }, 20_000);
+        };
+        socket.onmessage = (messageEvent) => {
+          if (!active) return;
+          if (messageEvent.data === "pong") return;
+          try {
+            const event = JSON.parse(messageEvent.data) as Record<string, unknown> & { type?: string; code?: string };
+            if (event.type === "room-ready") {
+              ready = true;
+              window.clearTimeout(readyTimeout);
+              setRoomChatStatus("connected");
+              setMessage("");
+              return;
+            }
+            if (event.type === "caption-error") {
+              setMessage(event.code === "PROVIDER_NOT_CONFIGURED"
+                ? "Chưa cấu hình provider dịch cho phụ đề."
+                : "Xử lý phụ đề tạm thời không khả dụng.");
+              return;
+            }
+            if (
+              event.type === "chat-message" &&
+              typeof event.messageId === "string" &&
+              typeof event.senderId === "string" &&
+              typeof event.sourceText === "string" &&
+              typeof event.targetLanguage === "string" &&
+              typeof event.translatedText === "string" &&
+              typeof event.createdAt === "string"
+            ) {
+              if (event.senderId === user?.id) return;
+              const chatMessage: RoomChatMessage = {
+                messageId: event.messageId,
+                senderId: event.senderId,
+                sourceText: event.sourceText,
+                sourceLanguage: typeof event.sourceLanguage === "string" ? event.sourceLanguage : undefined,
+                targetLanguage: event.targetLanguage,
+                translatedText: event.translatedText,
+                createdAt: event.createdAt
+              };
+              setRoomChat((current) => current.some((item) => item.messageId === chatMessage.messageId)
+                ? current
+                : [...current.slice(-99), chatMessage]);
+              return;
+            }
+            if (
+              event.type === "caption" &&
+              typeof event.speakerId === "string" &&
+              typeof event.sourceText === "string" &&
+              typeof event.targetLanguage === "string" &&
+              typeof event.translatedText === "string" &&
+              typeof event.createdAt === "string"
+            ) {
+              const caption: RoomCaption = {
+                speakerId: event.speakerId,
+                sourceText: event.sourceText,
+                sourceLanguage: typeof event.sourceLanguage === "string" ? event.sourceLanguage : undefined,
+                targetLanguage: event.targetLanguage,
+                translatedText: event.translatedText,
+                createdAt: event.createdAt
+              };
+              setRoomCaptions((current) => [...current.slice(-7), caption]);
+            }
+          } catch {
+            setMessage("Không thể đọc sự kiện realtime của phòng.");
+          }
+        };
+        socket.onerror = () => {
+          if (!active) return;
+          window.clearTimeout(readyTimeout);
+          setRoomChatStatus("disconnected");
+          setMessage("Không thể kết nối chat realtime của phòng.");
+          socket?.close();
+          scheduleReconnect();
+        };
+        socket.onclose = () => {
+          if (!active) return;
+          if (heartbeatTimer !== undefined) window.clearInterval(heartbeatTimer);
+          window.clearTimeout(readyTimeout);
+          setRoomChatStatus("disconnected");
+          if (ready) setMessage("Kết nối chat đã đóng. Bấm Thử lại để kết nối lại.");
+          scheduleReconnect();
+        };
+      })
+      .catch((error: unknown) => {
+        if (!active) return;
+        window.clearTimeout(readyTimeout);
+        setRoomChatStatus("disconnected");
+        setMessage(error instanceof Error ? error.message : "Không thể tạo kết nối chat realtime.");
+        scheduleReconnect();
+      });
+    return () => {
+      active = false;
+      window.clearTimeout(readyTimeout);
+      if (heartbeatTimer !== undefined) window.clearInterval(heartbeatTimer);
+      if (chatReconnectTimerRef.current !== undefined) window.clearTimeout(chatReconnectTimerRef.current);
+      socket?.close();
+    };
+  }, [page, room?.id, user?.id, chatReconnectAttempt]);
+
+  useEffect(() => {
+    roomChatFeedRef.current?.scrollTo({ top: roomChatFeedRef.current.scrollHeight, behavior: "smooth" });
+  }, [roomChat]);
+
+  useEffect(() => {
+    if (!room || !user) return;
+    const key = roomChatSessionKey(room.id, user.id);
+    if (roomChat.length === 0) window.sessionStorage.removeItem(key);
+    else window.sessionStorage.setItem(key, JSON.stringify(roomChat.slice(-100)));
+  }, [room?.id, user?.id, roomChat]);
+
+  useEffect(() => {
+    if (page !== "settings") return;
+    void loadSessions();
+  }, [page]);
+
+  async function loadSessions() {
+    setSessionsLoading(true);
+    try {
+      const result = await request<{ sessions: UserSession[] }>("/auth/sessions");
+      setSessions(result.sessions);
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : "Không thể tải phiên đăng nhập.");
+    } finally {
+      setSessionsLoading(false);
+    }
+  }
+
+  useEffect(() => {
+    if (page !== "history") return;
+    void loadHistory();
+  }, [page]);
+
+  async function loadHistory() {
+    setHistoryLoading(true);
+    try {
+      const result = await request<{ translations: TranslationRecord[] }>("/translations");
+      setHistory(result.translations);
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : "Không thể tải lịch sử dịch.");
+    } finally {
+      setHistoryLoading(false);
+    }
+  }
+
+  useEffect(() => {
+    if (!room || !isRoomHost) return;
+    let active = true;
+    const refreshLobby = () => {
+      void request<{ members: Array<{ userId: string; joinedAt: string }> }>(`/rooms/${room.id}/pending`)
+        .then((result) => { if (active) setPendingMembers(result.members); })
+        .catch(() => { if (active) setMessage("Không thể tải danh sách đang chờ."); });
+    };
+    refreshLobby();
+    const timer = window.setInterval(refreshLobby, 3000);
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+    };
+  }, [room?.id, isRoomHost]);
+
+  async function authenticate(mode: "login" | "register", email: string, password: string) {
+    setBusy(true);
+    setMessage("");
+    try {
+      const result = await request<{ user?: User; csrfToken?: string }>(`/auth/${mode}`, {
+        method: "POST",
+        body: JSON.stringify({ email, password })
+      });
+      if (mode === "register") {
+        setUser(null);
+        setCsrf("");
+        setMessage("Nếu có thể tạo tài khoản, hướng dẫn xác minh đã được gửi tới email.");
+        return;
+      }
+      if (!result.user || !result.csrfToken) throw new Error("Đăng nhập trả về dữ liệu không hợp lệ.");
+      setUser(result.user);
+      setCsrf(result.csrfToken);
+      setMessage("Đăng nhập thành công.");
+      const activeRoomId = window.sessionStorage.getItem(ACTIVE_ROOM_SESSION_KEY);
+      if (activeRoomId && ROOM_ID_PATTERN.test(activeRoomId)) {
+        await enterRoom(activeRoomId);
+      } else if (activeRoomId) {
+        window.sessionStorage.removeItem(ACTIVE_ROOM_SESSION_KEY);
+      }
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : "Không thể đăng nhập.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function logout() {
+    try {
+      await request("/auth/logout", { method: "POST" });
+    } finally {
+      setUser(null);
+      setCsrf("");
+      setRoom(null);
+      setRoomToken("");
+      window.sessionStorage.removeItem(ACTIVE_ROOM_SESSION_KEY);
+    }
+  }
+
+  async function revokeSession(sessionId: string) {
+    const currentSession = sessions.find((session) => session.id === sessionId)?.isCurrent;
+    try {
+      await request(`/auth/sessions/${sessionId}`, { method: "DELETE" });
+      setSessions((activeSessions) => activeSessions.filter((session) => session.id !== sessionId));
+      setMessage("Đã thu hồi phiên đăng nhập.");
+      if (currentSession) {
+        setUser(null);
+        setCsrf("");
+        setRoom(null);
+        setRoomToken("");
+        window.sessionStorage.removeItem(ACTIVE_ROOM_SESSION_KEY);
+      }
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : "Không thể thu hồi phiên đăng nhập.");
+    }
+  }
+
+  async function translate() {
+    setBusy(true);
+    setTranslated("");
+    setMessage("");
+    try {
+      const result = await request<{ translatedText: string }>("/translations", {
+        method: "POST",
+        body: JSON.stringify({ text: input, sourceLanguage, targetLanguage, saveHistory })
+      });
+      setTranslated(result.translatedText);
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : "Dịch thất bại.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function createRoom() {
+    setMessage("");
+    try {
+      const created = await request<RoomInfo>("/rooms", {
+        method: "POST",
+        body: JSON.stringify({ name: roomName, password: roomCreatePassword || undefined, lobbyEnabled: true })
+      });
+      setRoomCode(created.code);
+      setMessage(`Đã tạo phòng. Mã tham gia: ${created.code}`);
+      setRoom(created);
+      await enterRoom(created.id);
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : "Không thể tạo phòng.");
+    }
+  }
+
+  async function joinRoom() {
+    setMessage("");
+    try {
+      const joined = await request<{ roomId: string; status: string; message: string }>("/rooms/join", {
+        method: "POST",
+        body: JSON.stringify({
+          code: roomCode.trim() || undefined,
+          inviteToken: roomInviteToken.trim() || undefined,
+          password: roomPassword || undefined
+        })
+      });
+      if (joined.status === "pending") {
+        setMessage("Đang chờ host duyệt yêu cầu tham gia.");
+        setWaitingRoomId(joined.roomId);
+        return;
+      }
+      setRoomInviteToken("");
+      await enterRoom(joined.roomId);
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : "Không thể tham gia phòng.");
+    }
+  }
+
+  async function enterRoom(roomId: string) {
+    try {
+      const roomDetails = await request<{
+        id: string;
+        code: string;
+        name: string;
+        role: string;
+        locked: boolean;
+        realtimeEnabled: boolean;
+        sttConsent: boolean;
+        receiveCaptions: boolean;
+        sourceLanguage: string | null;
+        targetLanguage: string;
+        realtimeAvailable: boolean;
+        members: Array<{ userId: string; role: string; sttConsent: boolean; receiveCaptions: boolean; targetLanguage: string }>;
+      }>(`/rooms/${roomId}`);
+      setRoom({
+        id: roomDetails.id,
+        code: roomDetails.code,
+        name: roomDetails.name,
+        realtimeEnabled: roomDetails.realtimeEnabled
+      });
+      window.sessionStorage.setItem(ACTIVE_ROOM_SESSION_KEY, roomDetails.id);
+      setIsRoomHost(roomDetails.role === "host");
+      setRoomLocked(roomDetails.locked);
+      setRoomMembers(roomDetails.members);
+      setSttConsent(roomDetails.sttConsent);
+      setReceiveCaptions(roomDetails.receiveCaptions);
+      setMeetingSourceLanguage(roomDetails.sourceLanguage || "auto");
+      setMeetingTargetLanguage(roomDetails.targetLanguage);
+      setRealtimeAvailable(roomDetails.realtimeAvailable);
+      setRoomCaptions([]);
+      setRoomChat(user ? readRoomChatSession(roomDetails.id, user.id) : []);
+      setRoomChatStatus("connecting");
+      setChatDraft("");
+      setMicrophoneEnabled(false);
+      setCameraEnabled(false);
+      setRoomToken("");
+      setRoomUrl(LIVEKIT_FALLBACK);
+      setPage("meeting");
+    } catch (error) {
+      window.sessionStorage.removeItem(ACTIVE_ROOM_SESSION_KEY);
+      setMessage(error instanceof Error ? error.message : "Không thể kết nối phòng.");
+    }
+  }
+
+  async function sendRoomChat(event: React.FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!room || !user || roomChatStatus !== "connected" || !chatDraft.trim() || chatSending) return;
+    setChatSending(true);
+    try {
+      const sourceText = chatDraft.trim();
+      const result = await request<{ messageId: string; sourceLanguage?: string; createdAt: string }>(`/rooms/${room.id}/chat`, {
+        method: "POST",
+        body: JSON.stringify({
+          text: sourceText,
+          sourceLanguage: meetingSourceLanguage === "auto" ? undefined : meetingSourceLanguage
+        })
+      });
+      setRoomChat((current) => current.some((item) => item.messageId === result.messageId)
+        ? current
+        : [...current.slice(-99), {
+            messageId: result.messageId,
+            senderId: user.id,
+            sourceText,
+            sourceLanguage: result.sourceLanguage || undefined,
+            createdAt: result.createdAt
+          }]);
+      setChatDraft("");
+      setMessage("");
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : "Không thể gửi hoặc dịch tin nhắn.");
+    } finally {
+      setChatSending(false);
+    }
+  }
+
+  async function enableRoomMedia(media: "microphone" | "camera") {
+    if (!room || mediaConnecting) return;
+    setMediaConnecting(true);
+    try {
+      if (!microphoneEnabled && !cameraEnabled) {
+        const tokenResult = await request<{ token: string; url: string }>(`/rooms/${room.id}/livekit-token`, {
+          method: "POST"
+        });
+        setRoomToken(tokenResult.token);
+        setRoomUrl(tokenResult.url);
+      }
+      if (media === "microphone") setMicrophoneEnabled(true);
+      else setCameraEnabled(true);
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : "Không thể kết nối âm thanh/video.");
+    } finally {
+      setMediaConnecting(false);
+    }
+  }
+
+  function disableRoomMedia(media: "microphone" | "camera") {
+    const nextMicrophone = media === "microphone" ? false : microphoneEnabled;
+    const nextCamera = media === "camera" ? false : cameraEnabled;
+    setMicrophoneEnabled(nextMicrophone);
+    setCameraEnabled(nextCamera);
+    if (!nextMicrophone && !nextCamera) {
+      setRoomToken("");
+      setRoomUrl(LIVEKIT_FALLBACK);
+    }
+  }
+
+  async function updateRoomPreferences(changes: {
+    sttConsent?: boolean;
+    receiveCaptions?: boolean;
+    sourceLanguage?: string;
+    targetLanguage?: string;
+  }) {
+    const updatesLanguage = changes.sourceLanguage !== undefined || changes.targetLanguage !== undefined;
+    if (!room || (updatesLanguage && languageSaving)) return;
+    if (updatesLanguage) setLanguageSaving(true);
+    try {
+      const updated = await request<{
+        sttConsent: boolean;
+        receiveCaptions: boolean;
+        sourceLanguage: string | null;
+        targetLanguage: string;
+      }>(`/rooms/${room.id}/preferences`, {
+        method: "PATCH",
+        body: JSON.stringify(changes)
+      });
+      setSttConsent(updated.sttConsent);
+      setReceiveCaptions(updated.receiveCaptions);
+      setMeetingSourceLanguage(updated.sourceLanguage || "auto");
+      setMeetingTargetLanguage(updated.targetLanguage);
+      setMessage(updatesLanguage ? "Đã lưu ngôn ngữ của bạn cho phòng." : "Đã cập nhật tùy chọn quyền riêng tư.");
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : "Không thể cập nhật tùy chọn phòng.");
+    } finally {
+      if (updatesLanguage) setLanguageSaving(false);
+    }
+  }
+
+  async function swapMeetingLanguages() {
+    if (meetingSourceLanguage === "auto") {
+      setMessage("Hãy chọn ngôn ngữ nói trước khi đổi chiều dịch.");
+      return;
+    }
+    await updateRoomPreferences({
+      sourceLanguage: meetingTargetLanguage,
+      targetLanguage: meetingSourceLanguage
+    });
+  }
+
+  async function toggleRealtimeCaptions() {
+    if (!room) return;
+    try {
+      const result = await request<{ enabled: boolean }>(`/rooms/${room.id}/realtime`, {
+        method: "PATCH",
+        body: JSON.stringify({ enabled: !room.realtimeEnabled })
+      });
+      setRoom({ ...room, realtimeEnabled: result.enabled });
+      if (!result.enabled) setRoomCaptions([]);
+      setMessage(result.enabled ? "Đã bật xử lý phụ đề cho thành viên đã đồng ý." : "Đã tắt xử lý phụ đề realtime.");
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : "Không thể đổi trạng thái phụ đề realtime.");
+    }
+  }
+
+  async function uploadDocument() {
+    if (!documentFile) return;
+    setBusy(true);
+    setMessage("");
+    try {
+      const created = await request<{ id: string; uploadUrl: string; uploadFields: Record<string, string>; objectKey: string }>("/documents", {
+        method: "POST",
+        body: JSON.stringify({
+          filename: documentFile.name,
+          sourceLanguage,
+          targetLanguage: targetFileLanguage
+        })
+      });
+      setDocumentJob({ id: created.id, status: "PENDING_UPLOAD", progress: 0 });
+      const form = new FormData();
+      for (const [key, value] of Object.entries(created.uploadFields)) form.append(key, value);
+      form.append("file", documentFile);
+      const upload = await fetch(created.uploadUrl, { method: "POST", body: form });
+      if (!upload.ok) throw new Error("Tải tệp lên kho riêng tư thất bại.");
+      const completed = await request<{ status: string }>(`/documents/${created.id}/complete-upload`, { method: "POST" });
+      setDocumentJob({ id: created.id, status: completed.status, progress: 0 });
+      pollRef.current = window.setInterval(async () => {
+        try {
+          const current = await request<{ id: string; status: string; progress: number; errorCode?: string | null }>(`/documents/${created.id}`);
+          setDocumentJob(current);
+          if (["COMPLETED", "FAILED", "QUARANTINED", "DELETED"].includes(current.status)) {
+            window.clearInterval(pollRef.current);
+          }
+        } catch {
+          window.clearInterval(pollRef.current);
+        }
+      }, 2000);
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : "Không thể xử lý tài liệu.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function downloadDocument() {
+    if (!documentJob) return;
+    try {
+      const result = await request<{ downloadUrl: string }>(`/documents/${documentJob.id}/result`);
+      window.location.assign(result.downloadUrl);
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : "Không thể tải kết quả.");
+    }
+  }
+
+  async function deleteDocument() {
+    if (!documentJob || !window.confirm("Xóa công việc và các tệp của tài liệu này?")) return;
+    try {
+      await request(`/documents/${documentJob.id}`, { method: "DELETE" });
+      setDocumentJob(null);
+      setMessage("Đã xóa tài liệu và kết quả.");
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : "Không thể xóa tài liệu.");
+    }
+  }
+
+  async function deleteTranslation(id: string) {
+    try {
+      await request(`/translations/${id}`, { method: "DELETE" });
+      setHistory((records) => records.filter((record) => record.id !== id));
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : "Không thể xóa bản dịch.");
+    }
+  }
+
+  async function deleteAccount() {
+    if (!accountPassword || !window.confirm("Xóa tài khoản và dữ liệu liên quan? Thao tác này không thể hoàn tác.")) return;
+    try {
+      await request("/auth/account", { method: "DELETE", body: JSON.stringify({ password: accountPassword }) });
+      setUser(null);
+      setCsrf("");
+      setRoom(null);
+      setRoomToken("");
+      setAccountPassword("");
+      window.sessionStorage.removeItem(ACTIVE_ROOM_SESSION_KEY);
+      setMessage("Tài khoản và dữ liệu liên quan đã được xóa.");
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : "Không thể xóa tài khoản.");
+    }
+  }
+
+  async function leaveRoom() {
+    let leaveError: string | null = null;
+    if (room) {
+      try {
+        await request(`/rooms/${room.id}/${isRoomHost ? "close" : "leave"}`, { method: "POST" });
+      } catch (error) {
+        leaveError = error instanceof Error ? error.message : "Không thể cập nhật trạng thái rời phòng.";
+      }
+    }
+    setRoom(null);
+    window.sessionStorage.removeItem(ACTIVE_ROOM_SESSION_KEY);
+    if (room && user) window.sessionStorage.removeItem(roomChatSessionKey(room.id, user.id));
+    setRoomToken("");
+    setRoomChat([]);
+    setRoomCaptions([]);
+    setChatDraft("");
+    setMicrophoneEnabled(false);
+    setCameraEnabled(false);
+    setWaitingRoomId("");
+    setPendingMembers([]);
+    setRoomMembers([]);
+    setPage("rooms");
+    if (leaveError) setMessage(leaveError);
+  }
+
+  async function decideLobbyMember(userId: string, action: "approve" | "reject") {
+    if (!room) return;
+    try {
+      await request(`/rooms/${room.id}/approve`, {
+        method: "POST",
+        body: JSON.stringify({ userId, action })
+      });
+      setPendingMembers((members) => members.filter((member) => member.userId !== userId));
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : "Không thể cập nhật yêu cầu.");
+    }
+  }
+
+  async function toggleRoomLock() {
+    if (!room) return;
+    try {
+      const result = await request<{ locked: boolean }>(`/rooms/${room.id}/lock`, {
+        method: "POST",
+        body: JSON.stringify({ locked: !roomLocked })
+      });
+      setRoomLocked(result.locked);
+      if (result.locked) {
+        setRoomMembers((members) => members.filter((member) => member.role === "host"));
+        setPendingMembers([]);
+        setMessage("Đã khóa phòng và ngắt kết nối người tham gia. Họ có thể xin vào lại sau khi mở khóa.");
+      } else {
+        setMessage("Đã mở khóa phòng.");
+      }
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : "Không thể thay đổi trạng thái phòng.");
+    }
+  }
+
+  async function rotateInvite() {
+    if (!room) return;
+    try {
+      const result = await request<{ token: string }>(`/rooms/${room.id}/rotate-invite`, { method: "POST" });
+      const link = `${window.location.origin}/#invite=${encodeURIComponent(result.token)}`;
+      setInviteLink(link);
+      await navigator.clipboard.writeText(link);
+      setRoomInviteToken(result.token);
+      setMessage("Đã tạo link mời mới và sao chép vào clipboard. Link mời cũ đã bị thu hồi.");
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : "Không thể tạo link mời.");
+    }
+  }
+
+  async function kickMember(userId: string) {
+    if (!room) return;
+    try {
+      await request(`/rooms/${room.id}/kick`, {
+        method: "POST",
+        body: JSON.stringify({ userId })
+      });
+      setRoomMembers((members) => members.filter((member) => member.userId !== userId));
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : "Không thể loại thành viên.");
+    }
+  }
+
+  if (window.location.pathname === "/verify-email") {
+    return <ActionScreen type="verify" />;
+  }
+  if (window.location.pathname === "/reset-password") {
+    return <ActionScreen type="reset" />;
+  }
+  if (!user) return <AuthScreen onAuth={authenticate} onForgot={async (email) => {
+    try {
+      await request("/auth/forgot-password", { method: "POST", body: JSON.stringify({ email }) });
+      setMessage("Nếu tài khoản tồn tại, hướng dẫn khôi phục đã được gửi tới email.");
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : "Không thể gửi yêu cầu.");
+    }
+  }} busy={busy} message={message} />;
+
+  return (
+    <div className="app-shell">
+      <aside className="sidebar">
+        <div className="brand"><span className="brand-icon">T</span><span>Trans Meet</span></div>
+        <div className="nav-label">WORKSPACE</div>
+        <button className={page === "translate" ? "nav-item active" : "nav-item"} onClick={() => setPage("translate")}>✳ <span>Dịch tin nhắn</span></button>
+        <button className={page === "documents" ? "nav-item active" : "nav-item"} onClick={() => setPage("documents")}>▤ <span>Tài liệu</span></button>
+        <button className={page === "history" ? "nav-item active" : "nav-item"} onClick={() => setPage("history")}>◷ <span>Lịch sử</span></button>
+        <button className={page === "meeting" || page === "rooms" ? "nav-item active" : "nav-item"} onClick={() => setPage("rooms")}>◉ <span>Phòng họp</span></button>
+        <div className="sidebar-spacer" />
+        <button className={page === "settings" ? "nav-item active" : "nav-item"} onClick={() => setPage("settings")}>⚙ <span>Tài khoản &amp; bảo mật</span></button>
+        <div className="profile"><div className="avatar">{user.email.slice(0, 1).toUpperCase()}</div><div className="profile-meta"><strong>{user.email}</strong><small>{user.emailVerified ? "Tài khoản đã xác minh" : "Chưa xác minh email"}</small></div><button className="icon-button" title="Đăng xuất" onClick={() => void logout()}>↪</button></div>
+      </aside>
+      <main className="main">
+        <header className="topbar"><div><span className="eyebrow">TRANS MEET / WORKSPACE</span><h1>{page === "translate" ? "Dịch tin nhắn" : page === "documents" ? "Dịch tài liệu" : page === "history" ? "Lịch sử dịch" : page === "settings" ? "Tài khoản & bảo mật" : page === "meeting" ? "Phòng họp" : "Cuộc họp"}</h1></div><div className="secure-pill"><span /> Phiên được bảo vệ</div></header>
+        {message && <div className="notice" role="status">{message}</div>}
+        {page === "translate" && <section className="content-card">
+          <div className="card-intro"><div><span className="section-kicker">DỊCH VĂN BẢN</span><h2>Viết tự nhiên. Hiểu mọi ngôn ngữ.</h2><p>Nội dung chỉ được gửi tới {translationProvider === "google-cloud-translation" ? "Google Cloud Translation" : translationProvider === "mock" ? "mock provider" : "Gemini"} khi bạn yêu cầu dịch.</p></div><span className="sparkle">✳</span></div>
+          <div className="language-row"><label>Ngôn ngữ nguồn<select value={sourceLanguage} onChange={(event) => setSourceLanguage(event.target.value)}>{sourceLanguages.map((language) => <option key={language.code} value={language.code}>{language.name}</option>)}</select></label><span className="swap">→</span><label>Ngôn ngữ đích<select value={targetLanguage} onChange={(event) => setTargetLanguage(event.target.value)}>{targetLanguages.map((language) => <option key={language.code} value={language.code}>{language.name}</option>)}</select></label></div>
+          <div className="translation-grid"><label className="text-panel"><span>VĂN BẢN GỐC <small>{input.length}/20.000</small></span><textarea value={input} maxLength={20000} onChange={(event) => setInput(event.target.value)} placeholder="Nhập hoặc dán tin nhắn cần dịch..." /><div className="panel-foot">Không tự đồng bộ với ứng dụng chat bên ngoài.</div></label><label className="text-panel result-panel"><span>BẢN DỊCH</span><div className="result-text">{translated || <span className="muted">Bản dịch sẽ xuất hiện ở đây.</span>}</div><div className="panel-foot">{translated && <button className="text-button" onClick={() => void navigator.clipboard.writeText(translated)}>Sao chép</button>}</div></label></div>
+          <div className="form-actions"><label className="check"><input type="checkbox" checked={saveHistory} onChange={(event) => setSaveHistory(event.target.checked)} /> Lưu lịch sử bản dịch</label><button className="button primary" disabled={!input.trim() || busy} onClick={() => void translate()}>{busy ? "Đang dịch…" : "Dịch văn bản"} <span>→</span></button></div>
+        </section>}
+        {page === "documents" && <section className="content-card narrow"><span className="section-kicker">TÀI LIỆU</span><h2>Dịch tệp riêng tư</h2><p>Hỗ trợ PDF có lớp văn bản và DOCX, tối đa 20 MiB. Kết quả được xuất thành DOCX; bố cục PDF không được giữ nguyên.</p><div className="drop-zone"><input type="file" accept=".pdf,.docx,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document" onChange={(event) => setDocumentFile(event.target.files?.[0] || null)} /><strong>{documentFile?.name || "Chọn một tệp PDF hoặc DOCX"}</strong><span>Chỉ tệp có văn bản; PDF scan/OCR chưa hỗ trợ</span></div><label className="inline-label">Dịch sang<select value={targetFileLanguage} onChange={(event) => setTargetFileLanguage(event.target.value)}>{targetLanguages.map((language) => <option key={language.code} value={language.code}>{language.name}</option>)}</select></label><button className="button primary" disabled={!documentFile || busy} onClick={() => void uploadDocument()}>{busy ? "Đang tải…" : "Tải lên và dịch"} <span>→</span></button>{documentJob && <div className="job-card"><strong>{documentStatusLabels[documentJob.status] || documentJob.status}</strong><span>{documentJob.progress}%</span>{documentJob.errorCode && <small>{documentErrorMessages[documentJob.errorCode] || "Không thể xử lý tệp này."}</small>}<div className="progress"><i style={{ width: `${documentJob.progress}%` }} /></div>{documentJob.status === "COMPLETED" && <button className="button secondary" onClick={() => void downloadDocument()}>Tải DOCX kết quả</button>}<button className="button danger" onClick={() => void deleteDocument()}>Xóa tài liệu</button></div>}</section>}
+        {page === "rooms" && <section className="content-card narrow"><span className="section-kicker">PHÒNG HỌP TRỰC TUYẾN</span><h2>Gặp gỡ không rào cản</h2><p>Tạo phòng riêng hoặc tham gia bằng mã/link mời. Host duyệt từng thành viên trước khi kết nối media.</p><label className="field">Tên phòng<input value={roomName} onChange={(event) => setRoomName(event.target.value)} /></label><label className="field">Mật khẩu phòng tùy chọn<input type="password" minLength={10} maxLength={128} value={roomCreatePassword} onChange={(event) => setRoomCreatePassword(event.target.value)} placeholder="Ít nhất 10 ký tự" /></label><button className="button primary full" onClick={() => void createRoom()}>Tạo phòng mới <span>→</span></button><div className="separator"><span>hoặc tham gia</span></div><label className="field">Mã phòng<input value={roomCode} onChange={(event) => setRoomCode(event.target.value)} placeholder="Nhập mã phòng" /></label><label className="field">Link mời hoặc mã lời mời<input value={roomInviteToken} onChange={(event) => setRoomInviteToken(event.target.value)} placeholder="Dán token hoặc mở link được chia sẻ" /></label><label className="field">Mật khẩu phòng (nếu có)<input type="password" value={roomPassword} onChange={(event) => setRoomPassword(event.target.value)} /></label><button className="button secondary full" disabled={!roomCode && !roomInviteToken} onClick={() => void joinRoom()}>Tham gia phòng</button></section>}
+        {page === "history" && <section className="content-card narrow"><span className="section-kicker">BẢN DỊCH ĐÃ LƯU</span><h2>Lịch sử dịch</h2><p>Chỉ lưu các nội dung bạn đã chủ động chọn lưu khi dịch.</p>{historyLoading ? <p>Đang tải lịch sử…</p> : history.length === 0 ? <p>Chưa có bản dịch nào được lưu.</p> : history.map((record) => <article className="history-card" key={record.id}><header><span>{record.sourceLanguage || "Tự phát hiện"} → {record.targetLanguage} · {new Date(record.createdAt).toLocaleString("vi-VN")}</span><button className="text-button reject" onClick={() => void deleteTranslation(record.id)}>Xóa</button></header><p>{record.sourceText}</p><p>{record.translatedText}</p></article>)}</section>}
+        {page === "settings" && <section className="content-card narrow"><span className="section-kicker">BẢO MẬT TÀI KHOẢN</span><h2>Phiên đăng nhập đang hoạt động</h2><p>Thu hồi các phiên bạn không nhận ra hoặc không còn sử dụng. Phiên hiện tại sẽ đăng xuất ngay nếu bạn thu hồi nó.</p><button className="button secondary" disabled={sessionsLoading} onClick={() => void loadSessions()}>Làm mới danh sách</button>{sessionsLoading ? <p>Đang tải phiên đăng nhập…</p> : sessions.length === 0 ? <p>Không có phiên đăng nhập đang hoạt động.</p> : sessions.map((session) => <div className="session-card" key={session.id}><div><strong>{session.isCurrent ? "Phiên hiện tại" : "Phiên đăng nhập khác"}</strong><span>Bắt đầu: {new Date(session.createdAt).toLocaleString("vi-VN")}</span><span>Hoạt động gần nhất: {new Date(session.lastSeenAt).toLocaleString("vi-VN")}</span><span>Hết hạn: {new Date(session.expiresAt).toLocaleString("vi-VN")}</span></div><button className="button danger" onClick={() => void revokeSession(session.id)}>Thu hồi</button></div>)}<div className="account-delete"><h3>Xóa tài khoản</h3><p>Xóa tài khoản, bản dịch đã lưu, tài liệu và phòng bạn tạo. Không thể hoàn tác.</p><label className="field">Mật khẩu hiện tại<input type="password" autoComplete="current-password" value={accountPassword} onChange={(event) => setAccountPassword(event.target.value)} /></label><button className="button danger" disabled={!accountPassword} onClick={() => void deleteAccount()}>Xóa tài khoản và dữ liệu</button></div></section>}
+        {page === "meeting" && room && <section className="meeting-wrap">
+          <div className="meeting-info">
+            <div><span className="live-dot" /> {room.name} <small>• Mã {room.code}</small></div>
+            <div className="meeting-actions">
+              {isRoomHost && <>
+                <button className="button secondary" onClick={() => void rotateInvite()}>Tạo link mời</button>
+                <button className="button secondary" onClick={() => void toggleRoomLock()}>{roomLocked ? "Mở khóa phòng" : "Khóa phòng"}</button>
+              </>}
+              <button className="button danger" onClick={() => void leaveRoom()}>{isRoomHost ? "Kết thúc phòng" : "Rời phòng"}</button>
+            </div>
+          </div>
+          <section className="room-language-bar" aria-label="Ngôn ngữ cuộc họp">
+            <label>Ngôn ngữ bạn sử dụng (Nói &amp; Nhắn)<select
+              value={meetingSourceLanguage}
+              disabled={languageSaving}
+              onChange={(event) => void updateRoomPreferences({ sourceLanguage: event.target.value })}
+            >
+              {sourceLanguages.map((language) => <option key={language.code} value={language.code}>{language.name}</option>)}
+            </select></label>
+            <button
+              type="button"
+              className="button secondary room-language-swap"
+              disabled={languageSaving || meetingSourceLanguage === "auto"}
+              onClick={() => void swapMeetingLanguages()}
+              aria-label="Đổi chiều ngôn ngữ"
+              title={meetingSourceLanguage === "auto" ? "Chọn ngôn ngữ nói để đổi chiều" : "Đổi chiều ngôn ngữ"}
+            >⇄ <span>Đổi chiều</span></button>
+            <label>Ngôn ngữ bạn muốn nhận (Nghe &amp; Đọc)<select
+              value={meetingTargetLanguage}
+              disabled={languageSaving}
+              onChange={(event) => void updateRoomPreferences({ targetLanguage: event.target.value })}
+            >
+              {targetLanguages.map((language) => <option key={language.code} value={language.code}>{language.name}</option>)}
+            </select></label>
+            <small>Mỗi thành viên chọn ngôn ngữ nhận riêng; lựa chọn được lưu và khôi phục sau F5.</small>
+          </section>
+          {inviteLink && <div className="notice invite-link">{inviteLink}</div>}
+          <details className="room-settings">
+            <summary>
+              <span><strong>Cài đặt phòng</strong><small>Âm thanh, thành viên và phụ đề tùy chọn</small></span>
+              <span className="room-settings-toggle">Mở cài đặt</span>
+            </summary>
+            <div className="room-settings-body">
+              {isRoomHost && <div className="room-admin">
+                <section>
+                  <strong>Yêu cầu đang chờ ({pendingMembers.length})</strong>
+                  {pendingMembers.length === 0 && <span className="room-settings-empty">Không có yêu cầu đang chờ.</span>}
+                  {pendingMembers.map((member) => <div className="room-member" key={member.userId}>
+                    <span>{member.userId}</span>
+                    <button className="text-button" onClick={() => void decideLobbyMember(member.userId, "approve")}>Duyệt</button>
+                    <button className="text-button reject" onClick={() => void decideLobbyMember(member.userId, "reject")}>Từ chối</button>
+                  </div>)}
+                </section>
+                <section>
+                  <strong>Thành viên ({roomMembers.length})</strong>
+                  {roomMembers.filter((member) => member.role !== "host").map((member) => <div className="room-member" key={member.userId}>
+                    <span>{member.userId}</span>
+                    <button className="text-button reject" onClick={() => void kickMember(member.userId)}>Loại</button>
+                  </div>)}
+                </section>
+              </div>}
+              <div className="room-media-controls">
+                <div>
+                  <strong>Chat là chế độ mặc định</strong>
+                  <p>Mic và camera tắt cho đến khi bạn chủ động bật.</p>
+                </div>
+                <button
+                  className={microphoneEnabled ? "button primary" : "button secondary"}
+                  disabled={mediaConnecting}
+                  onClick={() => microphoneEnabled ? disableRoomMedia("microphone") : void enableRoomMedia("microphone")}
+                >
+                  {mediaConnecting ? "Đang kết nối…" : microphoneEnabled ? "Tắt mic" : "Bật mic"}
+                </button>
+                <button
+                  className={cameraEnabled ? "button primary" : "button secondary"}
+                  disabled={mediaConnecting}
+                  onClick={() => cameraEnabled ? disableRoomMedia("camera") : void enableRoomMedia("camera")}
+                >
+                  {mediaConnecting ? "Đang kết nối…" : cameraEnabled ? "Tắt camera" : "Bật camera"}
+                </button>
+              </div>
+              <div className="meeting-controls">
+                <div>
+                  <strong>Phụ đề giọng nói</strong>
+                  <p>Chỉ gửi âm thanh tới Gemini khi bạn đồng ý và host bật xử lý phụ đề.</p>
+                  <label className="consent-option">
+                    <input type="checkbox" checked={sttConsent} onChange={(event) => void updateRoomPreferences({ sttConsent: event.target.checked })} />
+                    Tôi đồng ý gửi âm thanh của mình tới Gemini để nhận dạng giọng nói.
+                  </label>
+                  <label className="consent-option">
+                    <input type="checkbox" checked={receiveCaptions} onChange={(event) => void updateRoomPreferences({ receiveCaptions: event.target.checked })} />
+                    Tôi muốn nhận phụ đề đã dịch trong phòng.
+                  </label>
+                </div>
+                {isRoomHost && <button className="button secondary" disabled={!realtimeAvailable && !room.realtimeEnabled} onClick={() => void toggleRealtimeCaptions()}>
+                  {room.realtimeEnabled ? "Tắt phụ đề cho cả phòng" : "Bật phụ đề cho cả phòng"}
+                </button>}
+                {!realtimeAvailable && !room.realtimeEnabled && <span>Chưa cấu hình Gemini API key cho xử lý giọng nói.</span>}
+              </div>
+              {receiveCaptions && room.realtimeEnabled && <div className="captions-panel" aria-live="polite">
+                <strong>Phụ đề của bạn</strong>
+                {roomCaptions.length
+                  ? roomCaptions.map((caption) => <article key={`${caption.createdAt}-${caption.speakerId}-${caption.targetLanguage}`}>
+                    <small>{new Date(caption.createdAt).toLocaleTimeString()}</small>
+                    <p>{caption.translatedText}</p>
+                    <span>{caption.sourceText}</span>
+                  </article>)
+                  : <span>Phụ đề sẽ xuất hiện khi có thành viên đã đồng ý nói.</span>}
+              </div>}
+              <div className="privacy-warning">Media cuộc gọi đi qua hạ tầng LiveKit; cuộc gọi không có mã hóa đầu cuối (E2EE). Khi đồng ý, đoạn âm thanh được gửi tới Gemini để nhận dạng; phụ đề được xử lý bởi {translationProvider}. Audio và transcript không được lưu vào database hoặc file.</div>
+            </div>
+          </details>
+          <section className="room-chat">
+            <header>
+              <div><strong>Trò chuyện</strong><small>Bản gốc và bản dịch theo ngôn ngữ bạn đã chọn. Lịch sử chỉ được giữ trong tab hiện tại.</small></div>
+              <span className="room-chat-language">Ngôn ngữ nhận: {targetLanguages.find((language) => language.code === meetingTargetLanguage)?.name || meetingTargetLanguage.toUpperCase()}</span>
+              <span className={`room-chat-status ${roomChatStatus}`}>
+                <i />
+                {roomChatStatus === "connected" ? "Đã kết nối" : roomChatStatus === "connecting" ? "Đang kết nối…" : "Mất kết nối"}
+                {roomChatStatus === "disconnected" && <button type="button" className="text-button room-chat-retry" onClick={() => setChatReconnectAttempt((attempt) => attempt + 1)}>Thử lại</button>}
+              </span>
+            </header>
+            <div className="room-chat-feed" aria-live="polite" ref={roomChatFeedRef}>
+              {roomChat.length === 0
+                ? <div className="room-chat-empty"><span className="room-chat-empty-icon">✳</span><strong>Chưa có tin nhắn</strong><span>Hãy gửi lời chào để bắt đầu cuộc trò chuyện.</span></div>
+                : roomChat.map((item) => {
+                  const isOwnMessage = item.senderId === user.id;
+                  const hasLanguageCodes = Boolean(item.sourceLanguage && item.targetLanguage);
+                  const unchanged = !isOwnMessage && (hasLanguageCodes
+                    ? item.sourceLanguage?.split("-")[0].toLowerCase() === item.targetLanguage?.split("-")[0].toLowerCase()
+                    : item.sourceText.trim() === item.translatedText?.trim());
+                  return <article className={`room-chat-message${isOwnMessage ? " own" : unchanged ? " same-language" : ""}`} key={item.messageId}>
+                    <div className="room-chat-message-meta">
+                      <strong>{item.senderId === user.id ? "Bạn" : `Thành viên ${item.senderId.slice(0, 8)}`}</strong>
+                      <time dateTime={item.createdAt}>{new Date(item.createdAt).toLocaleTimeString("vi-VN", { hour: "2-digit", minute: "2-digit" })}</time>
+                    </div>
+                    {isOwnMessage || unchanged || !item.translatedText || !item.targetLanguage
+                      ? <div className="room-chat-copy original">
+                        <small>{isOwnMessage ? "Tin nhắn của bạn" : "Tin nhắn gốc"}</small>
+                        <p>{item.sourceText}</p>
+                      </div>
+                      : <>
+                        <div className="room-chat-copy translated">
+                          <small>Bản dịch · {targetLanguages.find((language) => language.code === item.targetLanguage)?.name || item.targetLanguage.toUpperCase()}</small>
+                          <p>{item.translatedText}</p>
+                        </div>
+                        <div className="room-chat-copy original">
+                          <small>Tin nhắn gốc{item.sourceLanguage ? ` · ${sourceLanguages.find((language) => language.code === item.sourceLanguage)?.name || item.sourceLanguage.toUpperCase()}` : ""}</small>
+                          <p>{item.sourceText}</p>
+                        </div>
+                      </>}
+                  </article>;
+                })}
+            </div>
+            <form className="room-chat-compose" onSubmit={(event) => void sendRoomChat(event)}>
+              <textarea
+                value={chatDraft}
+                maxLength={2000}
+                onChange={(event) => setChatDraft(event.target.value)}
+                placeholder="Viết tin nhắn của bạn…"
+                aria-label="Tin nhắn trong phòng"
+                required
+              />
+              <button className="button primary" disabled={!chatDraft.trim() || chatSending || roomChatStatus !== "connected"}>
+                {chatSending ? "Đang dịch…" : roomChatStatus === "connecting" ? "Đang kết nối…" : roomChatStatus === "disconnected" ? "Mất kết nối" : "Gửi"}
+              </button>
+            </form>
+          </section>
+          {roomToken && (microphoneEnabled || cameraEnabled) && <LiveKitRoom
+            token={roomToken}
+            serverUrl={roomUrl}
+            connect={true}
+            video={cameraEnabled}
+            audio={microphoneEnabled}
+            onDisconnected={() => {
+              setMicrophoneEnabled(false);
+              setCameraEnabled(false);
+              setRoomToken("");
+            }}
+          ><VideoConference /></LiveKitRoom>}
+        </section>}
+      </main>
+    </div>
+  );
+}
+
+function AuthScreen({ onAuth, onForgot, busy, message }: { onAuth: (mode: "login" | "register", email: string, password: string) => Promise<void>; onForgot: (email: string) => Promise<void>; busy: boolean; message: string }) {
+  const [mode, setMode] = useState<"login" | "register" | "forgot">("login");
+  const [email, setEmail] = useState("");
+  const [password, setPassword] = useState("");
+  return <main className="auth-page"><div className="auth-backdrop" /><section className="auth-card"><div className="brand auth-brand"><span className="brand-icon">T</span><span>Trans Meet</span></div><span className="section-kicker">GIAO TIẾP KHÔNG GIỚI HẠN</span><h1>{mode === "login" ? "Chào mừng trở lại" : mode === "register" ? "Tạo tài khoản của bạn" : "Khôi phục mật khẩu"}</h1><p>Dịch tin nhắn, tài liệu và trò chuyện cùng nhau.</p><form onSubmit={(event) => { event.preventDefault(); if (mode === "forgot") void onForgot(email); else void onAuth(mode, email, password); }}><label className="field">Email<input type="email" autoComplete="email" required value={email} onChange={(event) => setEmail(event.target.value)} /></label>{mode !== "forgot" && <label className="field">Mật khẩu<input type="password" autoComplete={mode === "login" ? "current-password" : "new-password"} minLength={12} required value={password} onChange={(event) => setPassword(event.target.value)} /><small>Tối thiểu 12 ký tự</small></label>}<button className="button primary full" disabled={busy}>{busy ? "Đang xử lý…" : mode === "login" ? "Đăng nhập" : mode === "register" ? "Tạo tài khoản" : "Gửi hướng dẫn"} <span>→</span></button></form>{mode === "login" && <div className="auth-switch"><button className="text-button" onClick={() => setMode("forgot")}>Quên mật khẩu?</button></div>}{message && <div className="notice">{message}</div>}<div className="auth-switch">{mode === "login" ? "Chưa có tài khoản?" : "Quay lại đăng nhập?"} <button className="text-button" onClick={() => setMode(mode === "login" ? "register" : "login")}>{mode === "login" ? "Đăng ký" : "Đăng nhập"}</button></div><small className="auth-privacy">Thông tin đăng nhập được bảo vệ bằng session cookie HttpOnly.</small></section></main>;
+}
+
+function ActionScreen({ type }: { type: "verify" | "reset" }) {
+  const [password, setPassword] = useState("");
+  const [message, setMessage] = useState("Đang xác minh yêu cầu…");
+  const [csrfToken, setCsrfToken] = useState("");
+  const token = new URLSearchParams(window.location.hash.slice(1)).get("token") || "";
+
+  useEffect(() => {
+    let active = true;
+    void (async () => {
+      let csrf = "";
+      try {
+        const response = await fetch(`${API}/auth/csrf`, { credentials: "include" });
+        if (response.ok) {
+          const result = await response.json() as { csrfToken: string };
+          csrf = result.csrfToken;
+          if (active) setCsrfToken(csrf);
+        }
+      } catch {
+        csrf = "";
+      }
+      if (type === "verify") {
+        try {
+          const response = await fetch(`${API}/auth/verify-email`, {
+            method: "POST",
+            credentials: "include",
+            headers: { "content-type": "application/json", ...(csrf ? { "X-CSRF-Token": csrf } : {}) },
+            body: JSON.stringify({ token })
+          });
+          if (active) setMessage(response.ok ? "Email đã được xác minh. Bạn có thể đăng nhập." : "Liên kết xác minh không hợp lệ hoặc đã hết hạn.");
+        } catch {
+          if (active) setMessage("Không thể xác minh email.");
+        }
+      } else if (active) {
+        setMessage("Nhập mật khẩu mới để tiếp tục.");
+      }
+    })();
+    return () => { active = false; };
+  }, [type, token]);
+
+  async function reset(event: React.FormEvent) {
+    event.preventDefault();
+    const response = await fetch(`${API}/auth/reset-password`, {
+      method: "POST",
+      credentials: "include",
+      headers: { "content-type": "application/json", ...(csrfToken ? { "X-CSRF-Token": csrfToken } : {}) },
+      body: JSON.stringify({ token, password })
+    });
+    setMessage(response.ok ? "Mật khẩu đã được cập nhật. Hãy đăng nhập lại." : "Không thể đặt lại mật khẩu. Kiểm tra liên kết và thử lại.");
+  }
+
+  return <main className="auth-page"><section className="auth-card"><div className="brand auth-brand"><span className="brand-icon">T</span><span>Trans Meet</span></div><h1>{type === "verify" ? "Xác minh email" : "Đặt lại mật khẩu"}</h1><p>{message}</p>{type === "reset" && <form onSubmit={(event) => void reset(event)}><label className="field">Mật khẩu mới<input type="password" minLength={12} maxLength={128} required value={password} onChange={(event) => setPassword(event.target.value)} /></label><button className="button primary full">Cập nhật mật khẩu</button></form>}<a className="text-button" href="/">Quay lại đăng nhập</a></section></main>;
+}
+
+createRoot(document.getElementById("root")!).render(<React.StrictMode><App /></React.StrictMode>);

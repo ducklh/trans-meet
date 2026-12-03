@@ -1,1 +1,49 @@
-# trans-meet
+# Trans Meet
+
+Ứng dụng web MVP để dịch văn bản/tin nhắn người dùng nhập, dịch tài liệu PDF/DOCX và tạo phòng họp. Đặc tả: [docs/architecture-plan.md](./docs/architecture-plan.md).
+
+## Chạy bằng Docker
+
+Yêu cầu Docker Engine và Docker Compose plugin.
+
+```sh
+cp .env.example .env
+docker compose up --build
+```
+
+- Web: http://localhost:3000
+- API: http://localhost:4000/health/ready
+- Mailpit: http://localhost:8025
+- MinIO console (local only): http://localhost:9001
+- LiveKit signaling: ws://localhost:7880
+
+Khi dùng GitHub Codespaces, truy cập URL được forward của port `3000` (thường là `https://<CODESPACE_NAME>-3000.<GITHUB_CODESPACES_PORT_FORWARDING_DOMAIN>`); URL `https://<CODESPACE_NAME>.github.dev` mở Codespaces/IDE, không phải web app. API được reverse-proxy cùng origin dưới `/api`, nên trình duyệt không gọi `localhost:4000`. Compose tự nhận domain Codespaces để xác thực origin/CSRF; chat realtime dùng vé WebSocket ngắn hạn, chỉ dùng một lần, gắn với phiên và phòng để xử lý handshake bị proxy đổi Origin. Nếu dùng cuộc gọi LiveKit, cần forward thêm port `7880` và để visibility phù hợp; WebRTC media còn tùy thuộc khả năng mạng/UDP của Codespaces.
+
+Đăng ký user trong web. Email xác minh/đặt lại mật khẩu local được xem trong Mailpit. Để dịch, đặt `TRANSLATION_PROVIDER=gemini` và điền `GEMINI_API_KEY`, hoặc đặt `TRANSLATION_PROVIDER=google-cloud-translation` và điền `GOOGLE_TRANSLATE_API_KEY` trong `.env`; sau đó khởi động lại API và worker. Cùng một adapter được dùng cho dịch văn bản và tài liệu. Provider key chỉ được đọc phía server. Không có key thì ứng dụng chạy bình thường, nhưng thao tác dịch trả lỗi cấu hình rõ.
+
+Chỉ dùng credential trong `.env.example` ở máy local. Đây không phải cấu hình production. `docker compose down` giữ dữ liệu; xóa toàn bộ dữ liệu local bằng `docker compose down -v` (thao tác này không thể hoàn tác).
+
+## Phạm vi MVP và giới hạn
+
+- Tài khoản email/mật khẩu có xác minh email, khôi phục mật khẩu và màn hình xem/thu hồi phiên đăng nhập.
+- Dịch văn bản/tin nhắn bằng thao tác nhập/dán; không đọc hoặc đồng bộ từ ứng dụng chat bên ngoài.
+- Lịch sử dịch chỉ lưu khi người dùng bật tùy chọn; có thể xem và xóa từng bản ghi.
+- Nhận PDF có text layer và DOCX. Kết quả là DOCX; không giữ nguyên layout PDF. PDF scan/OCR chưa hỗ trợ.
+- Tài khoản có thể xóa bằng cách xác nhận mật khẩu; thao tác xóa dữ liệu không thể hoàn tác.
+- Phòng họp mặc định ở chế độ chat: mic/camera không được kết nối. Mã phòng đang tham gia và tối đa 100 tin nhắn gần nhất được giữ trong sessionStorage của tab để có thể khôi phục sau F5; dữ liệu chat chỉ nằm trong tab trình duyệt, không lưu lên server/database và bị xóa khi rời phòng hoặc đóng tab. Mỗi thành viên chọn ngôn ngữ nhận riêng; lựa chọn ngôn ngữ được lưu ở membership trên server và khôi phục sau F5. Tin nhắn gửi đi chỉ hiện bản gốc cho người gửi; mỗi người nhận thấy bản dịch theo ngôn ngữ đích của mình, kèm bản gốc để tham khảo khi khác ngôn ngữ. Có thể bật mic/camera riêng khi muốn; phụ đề giọng nói cần consent riêng của thành viên và host bật xử lý cho phòng. Agent chỉ subscribe microphone của người đã đồng ý. Audio/transcript/phụ đề không được lưu; media đi qua LiveKit, còn audio được gửi tới Gemini khi bật consent STT nên cuộc gọi không có E2EE. Tích hợp realtime chưa được xác minh đầu-cuối với credential/provider thực.
+- Kiểm tra cấu hình dịch/health và trạng thái job trên giao diện; không dùng nội dung giả làm kết quả provider.
+- Docker Compose local chưa được harden/thiết kế cho production, LAN hoặc internet. Muốn mời người từ xa cần cấu hình TLS, firewall/NAT và địa chỉ quảng bá LiveKit.
+
+## Phát triển và kiểm tra
+
+```sh
+npm install
+npm run db:generate
+npm run db:migrate
+npm run dev
+npm run lint
+npm run typecheck
+npm test
+```
+
+Khi chạy ngoài Docker cần tự cung cấp PostgreSQL, Redis, MinIO, mail server và LiveKit tương ứng với `.env`.
