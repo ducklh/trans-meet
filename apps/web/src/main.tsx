@@ -114,6 +114,15 @@ const documentErrorMessages: Record<string, string> = {
   NO_TEXT: "Không tìm thấy văn bản có thể trích xuất trong tệp.",
   DOCUMENT_PARSE_FAILED: "Không thể trích xuất văn bản từ tệp."
 };
+const speechRecognitionErrorMessages: Record<string, string> = {
+  "not-allowed": "Bạn chưa cấp quyền microphone cho nhập giọng nói.",
+  "service-not-allowed": "Trình duyệt không cho phép dịch vụ nhận dạng giọng nói.",
+  "no-speech": "Chưa nhận được giọng nói. Hãy thử nói lại.",
+  "audio-capture": "Không truy cập được microphone. Kiểm tra thiết bị và quyền microphone.",
+  network: "Không kết nối được dịch vụ nhận dạng giọng nói. Kiểm tra mạng rồi thử lại.",
+  aborted: "Nhận dạng giọng nói đã bị dừng bởi trình duyệt.",
+  "language-not-supported": "Ngôn ngữ nói hiện không được hỗ trợ."
+};
 
 function App() {
   const [user, setUser] = useState<User | null>(null);
@@ -805,10 +814,17 @@ function App() {
 
   function toggleVoiceInput() {
     if (speechRecognitionRef.current) {
-      speechRecognitionRef.current.stop();
+      const recognition = speechRecognitionRef.current;
       speechRecognitionRef.current = null;
       voiceSpeechActiveRef.current = false;
       setVoiceInputEnabled(false);
+      recognition.onspeechstart = null;
+      recognition.onspeechend = null;
+      recognition.onresult = null;
+      recognition.onerror = null;
+      recognition.onend = null;
+      flushVoiceTranscript();
+      recognition.stop();
       return;
     }
     const speechWindow = window as Window & {
@@ -848,15 +864,16 @@ function App() {
       }
     };
     recognition.onerror = (event) => {
+      if (speechRecognitionRef.current !== recognition) return;
       speechRecognitionRef.current = null;
       voiceSpeechActiveRef.current = false;
       setVoiceInputEnabled(false);
       flushVoiceTranscript();
-      setMessage(event.error === "not-allowed"
-        ? "Bạn chưa cấp quyền microphone cho nhập giọng nói."
-        : event.error === "no-speech"
-          ? "Chưa nhận được giọng nói. Hãy thử nói lại."
-        : "Nhận dạng giọng nói bị gián đoạn.");
+      setMessage(speechRecognitionErrorMessages[event.error] || (
+        event.error
+          ? `Nhận dạng giọng nói bị gián đoạn (${event.error}).`
+          : "Nhận dạng giọng nói bị gián đoạn."
+      ));
     };
     recognition.onend = () => {
       speechRecognitionRef.current = null;
