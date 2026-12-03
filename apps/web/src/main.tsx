@@ -836,6 +836,10 @@ function App() {
       setMessage("Trình duyệt này chưa hỗ trợ nhập giọng nói.");
       return;
     }
+    if (/\bCode\/\d/.test(navigator.userAgent)) {
+      setMessage("Nhập giọng nói không hoạt động ổn định trong trình duyệt tích hợp VS Code. Hãy mở http://localhost:3000 bằng Chrome hoặc Edge.");
+      return;
+    }
     const recognition = new Recognition();
     recognition.lang = meetingSourceLanguage === "auto" ? navigator.language : meetingSourceLanguage;
     recognition.continuous = true;
