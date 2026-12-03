@@ -24,7 +24,7 @@ import { Redis } from "ioredis";
 import nodemailer from "nodemailer";
 import { MAX_TRANSLATION_CHARS, supportedSourceLanguages } from "@trans-meet/shared";
 import { getTranslationProvider, ProviderError } from "@trans-meet/translation-provider";
-import { translateRoomChatMessage } from "./room-chat.js";
+import { getRoomChatTranslationPlan, translateRoomChatMessage } from "./room-chat.js";
 
 const MAX_ROOM_CHAT_CHARS = 2000;
 const supportedLanguageCodes = new Set<string>(
@@ -1298,22 +1298,28 @@ app.post<{
         leftAt: null,
         room: { closedAt: null, expiresAt: { gt: new Date() } }
       },
-      select: { targetLanguage: true }
+      select: { userId: true, sourceLanguage: true, targetLanguage: true }
     });
     const messageId = randomUUID();
     const effectiveSourceLanguage = sourceLanguage && sourceLanguage !== "auto"
       ? sourceLanguage
       : member.sourceLanguage || undefined;
+    const translationPlan = getRoomChatTranslationPlan(member, recipients);
     try {
-      const events = recipients.length
-        ? await translateRoomChatMessage({
-            messageId,
-            senderId: user.id,
-            text: text.trim(),
-            sourceLanguage: effectiveSourceLanguage,
-            targetLanguages: recipients.map((recipient) => recipient.targetLanguage)
-          }, getTranslationProvider())
-        : [];
+      const translations = await translateRoomChatMessage({
+        messageId,
+        senderId: user.id,
+        text: text.trim(),
+        sourceLanguage: effectiveSourceLanguage,
+        targetLanguages: [
+          ...translationPlan.recipientTargets.map((recipient) => recipient.targetLanguage),
+          translationPlan.senderTargetLanguage
+        ]
+      }, getTranslationProvider());
+      const translationsByLanguage = new Map(translations.map((translation) => [
+        translation.targetLanguage,
+        translation
+      ]));
       const currentMembers = await prisma.roomMember.findMany({
         where: {
           roomId,
@@ -1321,22 +1327,26 @@ app.post<{
           leftAt: null,
           room: { closedAt: null, expiresAt: { gt: new Date() } }
         },
-        select: { userId: true, targetLanguage: true }
+        select: { userId: true, sourceLanguage: true, targetLanguage: true }
       });
       if (!currentMembers.some((current) => current.userId === user.id)) {
         return fail(reply, 403, "FORBIDDEN", "You are no longer an active room member.");
       }
-      const currentLanguages = new Set(currentMembers
-        .filter((current) => current.userId !== user.id)
-        .map((current) => current.targetLanguage));
-      for (const event of events) {
-        if (currentLanguages.has(event.targetLanguage)) {
-          await redis.publish(`room:${roomId}:events`, JSON.stringify(event));
-        }
+      const currentMembersById = new Map(currentMembers.map((current) => [current.userId, current]));
+      for (const { recipientId, targetLanguage } of translationPlan.recipientTargets) {
+        const currentRecipient = currentMembersById.get(recipientId);
+        const currentTargetLanguage = currentRecipient?.sourceLanguage || currentRecipient?.targetLanguage;
+        const translation = translationsByLanguage.get(targetLanguage);
+        if (!currentRecipient || currentTargetLanguage !== targetLanguage || !translation) continue;
+        await redis.publish(`room:${roomId}:events`, JSON.stringify({ ...translation, recipientId }));
       }
+      const senderTranslation = translationsByLanguage.get(translationPlan.senderTargetLanguage);
+      if (!senderTranslation) throw new Error("Sender translation is missing.");
       return reply.code(202).send({
         messageId,
         sourceLanguage: effectiveSourceLanguage,
+        targetLanguage: senderTranslation.targetLanguage,
+        translatedText: senderTranslation.translatedText,
         createdAt: new Date().toISOString()
       });
     } catch (error) {
@@ -1506,12 +1516,17 @@ await app.register(async (instance) => {
         ]);
         if (!currentSession || !currentMember) return close();
         try {
-          const event = JSON.parse(rawEvent) as { type?: string; targetLanguage?: string };
+          const event = JSON.parse(rawEvent) as { type?: string; targetLanguage?: string; recipientId?: string };
           if (
             event.type === "caption" &&
-            (!currentMember.receiveCaptions || event.targetLanguage !== currentMember.targetLanguage)
+            (!currentMember.receiveCaptions ||
+              event.targetLanguage !== (currentMember.sourceLanguage || currentMember.targetLanguage))
           ) return;
-          if (event.type === "chat-message" && event.targetLanguage !== currentMember.targetLanguage) return;
+          if (
+            event.type === "chat-message" &&
+            (event.recipientId !== session.userId ||
+              event.targetLanguage !== (currentMember.sourceLanguage || currentMember.targetLanguage))
+          ) return;
         } catch {
           return;
         }

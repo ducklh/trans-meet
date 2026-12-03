@@ -11,6 +11,22 @@ export type RoomChatEvent = {
   createdAt: string;
 };
 
+export function getRoomChatTranslationPlan(
+  sender: { targetLanguage: string },
+  recipients: Array<{ userId: string; sourceLanguage: string | null; targetLanguage: string }>
+): {
+  senderTargetLanguage: string;
+  recipientTargets: Array<{ recipientId: string; targetLanguage: string }>;
+} {
+  return {
+    senderTargetLanguage: sender.targetLanguage,
+    recipientTargets: recipients.map((recipient) => ({
+      recipientId: recipient.userId,
+      targetLanguage: recipient.sourceLanguage || recipient.targetLanguage
+    }))
+  };
+}
+
 export async function translateRoomChatMessage(input: {
   messageId: string;
   senderId: string;

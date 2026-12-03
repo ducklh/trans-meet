@@ -32,6 +32,18 @@ type RoomChatMessage = {
 type UserSession = { id: string; createdAt: string; lastSeenAt: string; expiresAt: string; isCurrent: boolean };
 type TranslationRecord = { id: string; sourceLanguage: string | null; targetLanguage: string; sourceText: string; translatedText: string; provider: string; createdAt: string };
 type ApiFailure = { error?: { code?: string; message?: string } };
+type SpeechRecognitionResultLike = { isFinal: boolean; 0: { transcript: string } };
+type SpeechRecognitionLike = {
+  lang: string;
+  continuous: boolean;
+  interimResults: boolean;
+  onresult: ((event: { resultIndex: number; results: ArrayLike<SpeechRecognitionResultLike> }) => void) | null;
+  onerror: ((event: { error: string }) => void) | null;
+  onend: (() => void) | null;
+  start(): void;
+  stop(): void;
+};
+type SpeechRecognitionConstructor = new () => SpeechRecognitionLike;
 
 function roomChatSessionKey(roomId: string, userId: string): string {
   return `${ROOM_CHAT_SESSION_KEY}:${userId}:${roomId}`;
@@ -115,6 +127,8 @@ function App() {
   const [chatReconnectAttempt, setChatReconnectAttempt] = useState(0);
   const [chatDraft, setChatDraft] = useState("");
   const [chatSending, setChatSending] = useState(false);
+  const [voiceInputEnabled, setVoiceInputEnabled] = useState(false);
+  const [roomSettingsOpen, setRoomSettingsOpen] = useState(false);
   const [languageSaving, setLanguageSaving] = useState(false);
   const [microphoneEnabled, setMicrophoneEnabled] = useState(false);
   const [cameraEnabled, setCameraEnabled] = useState(false);
@@ -137,6 +151,8 @@ function App() {
   const [accountPassword, setAccountPassword] = useState("");
   const pollRef = useRef<number | undefined>(undefined);
   const roomChatFeedRef = useRef<HTMLDivElement | null>(null);
+  const chatComposerRef = useRef<HTMLTextAreaElement | null>(null);
+  const speechRecognitionRef = useRef<SpeechRecognitionLike | null>(null);
   const csrfRefreshRef = useRef<Promise<string> | null>(null);
   const sessionRestoreStartedRef = useRef(false);
   const chatReconnectTimerRef = useRef<number | undefined>(undefined);
@@ -411,6 +427,22 @@ function App() {
   }, [roomChat]);
 
   useEffect(() => {
+    const textarea = chatComposerRef.current;
+    if (!textarea) return;
+    textarea.style.height = "auto";
+    textarea.style.height = `${Math.min(textarea.scrollHeight, 160)}px`;
+  }, [chatDraft]);
+
+  useEffect(() => {
+    if (!roomSettingsOpen) return;
+    const closeOnEscape = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setRoomSettingsOpen(false);
+    };
+    window.addEventListener("keydown", closeOnEscape);
+    return () => window.removeEventListener("keydown", closeOnEscape);
+  }, [roomSettingsOpen]);
+
+  useEffect(() => {
     if (!room || !user) return;
     const key = roomChatSessionKey(room.id, user.id);
     if (roomChat.length === 0) window.sessionStorage.removeItem(key);
@@ -610,6 +642,8 @@ function App() {
       setIsRoomHost(roomDetails.role === "host");
       setRoomLocked(roomDetails.locked);
       setRoomMembers(roomDetails.members);
+      setInviteLink("");
+      setRoomSettingsOpen(false);
       setSttConsent(roomDetails.sttConsent);
       setReceiveCaptions(roomDetails.receiveCaptions);
       setMeetingSourceLanguage(roomDetails.sourceLanguage || "auto");
@@ -630,13 +664,18 @@ function App() {
     }
   }
 
-  async function sendRoomChat(event: React.FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    if (!room || !user || roomChatStatus !== "connected" || !chatDraft.trim() || chatSending) return;
+  async function sendRoomChat(text = chatDraft) {
+    const sourceText = text.trim();
+    if (!room || !user || roomChatStatus !== "connected" || !sourceText || chatSending) return;
     setChatSending(true);
     try {
-      const sourceText = chatDraft.trim();
-      const result = await request<{ messageId: string; sourceLanguage?: string; createdAt: string }>(`/rooms/${room.id}/chat`, {
+      const result = await request<{
+        messageId: string;
+        sourceLanguage?: string;
+        targetLanguage: string;
+        translatedText: string;
+        createdAt: string;
+      }>(`/rooms/${room.id}/chat`, {
         method: "POST",
         body: JSON.stringify({
           text: sourceText,
@@ -650,6 +689,8 @@ function App() {
             senderId: user.id,
             sourceText,
             sourceLanguage: result.sourceLanguage || undefined,
+            targetLanguage: result.targetLanguage,
+            translatedText: result.translatedText,
             createdAt: result.createdAt
           }]);
       setChatDraft("");
@@ -659,6 +700,82 @@ function App() {
     } finally {
       setChatSending(false);
     }
+  }
+
+  async function copyText(text: string, successMessage: string) {
+    try {
+      await navigator.clipboard.writeText(text);
+      setMessage(successMessage);
+    } catch (error) {
+      setMessage(error instanceof Error ? `Không thể sao chép: ${error.message}` : "Không thể sao chép nội dung.");
+    }
+  }
+
+  function toggleVoiceInput() {
+    if (speechRecognitionRef.current) {
+      speechRecognitionRef.current.stop();
+      speechRecognitionRef.current = null;
+      setVoiceInputEnabled(false);
+      return;
+    }
+    const speechWindow = window as Window & {
+      SpeechRecognition?: SpeechRecognitionConstructor;
+      webkitSpeechRecognition?: SpeechRecognitionConstructor;
+    };
+    const Recognition = speechWindow.SpeechRecognition || speechWindow.webkitSpeechRecognition;
+    if (!Recognition) {
+      setMessage("Trình duyệt này chưa hỗ trợ nhập giọng nói.");
+      return;
+    }
+    if (!window.confirm("Nhập giọng nói dùng dịch vụ nhận dạng của trình duyệt. Âm thanh có thể được gửi tới nhà cung cấp trình duyệt để xử lý. Bạn có muốn tiếp tục?")) return;
+    const recognition = new Recognition();
+    recognition.lang = meetingSourceLanguage === "auto" ? navigator.language : meetingSourceLanguage;
+    recognition.continuous = true;
+    recognition.interimResults = false;
+    recognition.onresult = (event) => {
+      const transcript = Array.from(event.results)
+        .slice(event.resultIndex)
+        .filter((result) => result.isFinal)
+        .map((result) => result[0].transcript.trim())
+        .filter(Boolean)
+        .join(" ");
+      if (transcript) {
+        setChatDraft((current) => `${current}${current.trim() ? " " : ""}${transcript}`);
+        requestAnimationFrame(() => {
+          const textarea = chatComposerRef.current;
+          if (textarea) {
+            textarea.style.height = "auto";
+            textarea.style.height = `${Math.min(textarea.scrollHeight, 160)}px`;
+          }
+        });
+      }
+    };
+    recognition.onerror = (event) => {
+      speechRecognitionRef.current = null;
+      setVoiceInputEnabled(false);
+      setMessage(event.error === "not-allowed"
+        ? "Bạn chưa cấp quyền microphone cho nhập giọng nói."
+        : "Nhận dạng giọng nói bị gián đoạn.");
+    };
+    recognition.onend = () => {
+      speechRecognitionRef.current = null;
+      setVoiceInputEnabled(false);
+    };
+    try {
+      recognition.start();
+      speechRecognitionRef.current = recognition;
+      setVoiceInputEnabled(true);
+      setMessage("");
+    } catch (error) {
+      setMessage(error instanceof Error ? `Không thể bật microphone: ${error.message}` : "Không thể bật microphone.");
+    }
+  }
+
+  function speakRoomMessage(item: RoomChatMessage) {
+    const text = item.senderId === user?.id ? item.sourceText : item.translatedText || item.sourceText;
+    const utterance = new SpeechSynthesisUtterance(text);
+    utterance.lang = meetingSourceLanguage === "auto" ? navigator.language : meetingSourceLanguage;
+    window.speechSynthesis.speak(utterance);
   }
 
   async function enableRoomMedia(media: "microphone" | "camera") {
@@ -835,6 +952,10 @@ function App() {
   }
 
   async function leaveRoom() {
+    speechRecognitionRef.current?.stop();
+    speechRecognitionRef.current = null;
+    setVoiceInputEnabled(false);
+    setRoomSettingsOpen(false);
     let leaveError: string | null = null;
     if (room) {
       try {
@@ -855,6 +976,7 @@ function App() {
     setWaitingRoomId("");
     setPendingMembers([]);
     setRoomMembers([]);
+    setInviteLink("");
     setPage("rooms");
     if (leaveError) setMessage(leaveError);
   }
@@ -894,6 +1016,10 @@ function App() {
 
   async function rotateInvite() {
     if (!room) return;
+    if (inviteLink) {
+      await copyText(inviteLink, "Đã sao chép link mời.");
+      return;
+    }
     try {
       const result = await request<{ token: string }>(`/rooms/${room.id}/rotate-invite`, { method: "POST" });
       const link = `${window.location.origin}/#invite=${encodeURIComponent(result.token)}`;
@@ -935,7 +1061,7 @@ function App() {
   }} busy={busy} message={message} />;
 
   return (
-    <div className="app-shell">
+    <div className={page === "meeting" ? "app-shell meeting-shell" : "app-shell"}>
       <aside className="sidebar">
         <div className="brand"><span className="brand-icon">T</span><span>Trans Meet</span></div>
         <div className="nav-label">WORKSPACE</div>
@@ -947,7 +1073,7 @@ function App() {
         <button className={page === "settings" ? "nav-item active" : "nav-item"} onClick={() => setPage("settings")}>⚙ <span>Tài khoản &amp; bảo mật</span></button>
         <div className="profile"><div className="avatar">{user.email.slice(0, 1).toUpperCase()}</div><div className="profile-meta"><strong>{user.email}</strong><small>{user.emailVerified ? "Tài khoản đã xác minh" : "Chưa xác minh email"}</small></div><button className="icon-button" title="Đăng xuất" onClick={() => void logout()}>↪</button></div>
       </aside>
-      <main className="main">
+      <main className={page === "meeting" ? "main meeting-main" : "main"}>
         <header className="topbar"><div><span className="eyebrow">TRANS MEET / WORKSPACE</span><h1>{page === "translate" ? "Dịch tin nhắn" : page === "documents" ? "Dịch tài liệu" : page === "history" ? "Lịch sử dịch" : page === "settings" ? "Tài khoản & bảo mật" : page === "meeting" ? "Phòng họp" : "Cuộc họp"}</h1></div><div className="secure-pill"><span /> Phiên được bảo vệ</div></header>
         {message && <div className="notice" role="status">{message}</div>}
         {page === "translate" && <section className="content-card">
@@ -962,46 +1088,58 @@ function App() {
         {page === "settings" && <section className="content-card narrow"><span className="section-kicker">BẢO MẬT TÀI KHOẢN</span><h2>Phiên đăng nhập đang hoạt động</h2><p>Thu hồi các phiên bạn không nhận ra hoặc không còn sử dụng. Phiên hiện tại sẽ đăng xuất ngay nếu bạn thu hồi nó.</p><button className="button secondary" disabled={sessionsLoading} onClick={() => void loadSessions()}>Làm mới danh sách</button>{sessionsLoading ? <p>Đang tải phiên đăng nhập…</p> : sessions.length === 0 ? <p>Không có phiên đăng nhập đang hoạt động.</p> : sessions.map((session) => <div className="session-card" key={session.id}><div><strong>{session.isCurrent ? "Phiên hiện tại" : "Phiên đăng nhập khác"}</strong><span>Bắt đầu: {new Date(session.createdAt).toLocaleString("vi-VN")}</span><span>Hoạt động gần nhất: {new Date(session.lastSeenAt).toLocaleString("vi-VN")}</span><span>Hết hạn: {new Date(session.expiresAt).toLocaleString("vi-VN")}</span></div><button className="button danger" onClick={() => void revokeSession(session.id)}>Thu hồi</button></div>)}<div className="account-delete"><h3>Xóa tài khoản</h3><p>Xóa tài khoản, bản dịch đã lưu, tài liệu và phòng bạn tạo. Không thể hoàn tác.</p><label className="field">Mật khẩu hiện tại<input type="password" autoComplete="current-password" value={accountPassword} onChange={(event) => setAccountPassword(event.target.value)} /></label><button className="button danger" disabled={!accountPassword} onClick={() => void deleteAccount()}>Xóa tài khoản và dữ liệu</button></div></section>}
         {page === "meeting" && room && <section className="meeting-wrap">
           <div className="meeting-info">
-            <div><span className="live-dot" /> {room.name} <small>• Mã {room.code}</small></div>
-            <div className="meeting-actions">
-              {isRoomHost && <>
-                <button className="button secondary" onClick={() => void rotateInvite()}>Tạo link mời</button>
-                <button className="button secondary" onClick={() => void toggleRoomLock()}>{roomLocked ? "Mở khóa phòng" : "Khóa phòng"}</button>
-              </>}
-              <button className="button danger" onClick={() => void leaveRoom()}>{isRoomHost ? "Kết thúc phòng" : "Rời phòng"}</button>
+            <div className="meeting-room-identity">
+              <span className="live-dot" />
+              <strong>Đang họp</strong>
+              <span className="meeting-room-code">Mã {room.code}</span>
+              <button className="toolbar-icon-button" title="Sao chép mã phòng" aria-label="Sao chép mã phòng" onClick={() => void copyText(room.code, "Đã sao chép mã phòng.")}>⧉</button>
             </div>
-          </div>
-          <section className="room-language-bar" aria-label="Ngôn ngữ cuộc họp">
-            <label>Ngôn ngữ bạn sử dụng (Nói &amp; Nhắn)<select
+            <div className="room-language-pills" aria-label="Ngôn ngữ giao tiếp">
+              <label className="language-pill">
+                <span className="sr-only">Ngôn ngữ của tôi</span>
+                <select
               value={meetingSourceLanguage}
               disabled={languageSaving}
               onChange={(event) => void updateRoomPreferences({ sourceLanguage: event.target.value })}
             >
               {sourceLanguages.map((language) => <option key={language.code} value={language.code}>{language.name}</option>)}
-            </select></label>
+                </select>
+              </label>
             <button
               type="button"
-              className="button secondary room-language-swap"
+              className="language-swap-button"
               disabled={languageSaving || meetingSourceLanguage === "auto"}
               onClick={() => void swapMeetingLanguages()}
               aria-label="Đổi chiều ngôn ngữ"
               title={meetingSourceLanguage === "auto" ? "Chọn ngôn ngữ nói để đổi chiều" : "Đổi chiều ngôn ngữ"}
-            >⇄ <span>Đổi chiều</span></button>
-            <label>Ngôn ngữ bạn muốn nhận (Nghe &amp; Đọc)<select
+            >⇄</button>
+              <label className="language-pill">
+                <span className="sr-only">Ngôn ngữ dịch ra (Đối phương)</span>
+                <select
               value={meetingTargetLanguage}
               disabled={languageSaving}
               onChange={(event) => void updateRoomPreferences({ targetLanguage: event.target.value })}
             >
               {targetLanguages.map((language) => <option key={language.code} value={language.code}>{language.name}</option>)}
-            </select></label>
-            <small>Mỗi thành viên chọn ngôn ngữ nhận riêng; lựa chọn được lưu và khôi phục sau F5.</small>
-          </section>
-          {inviteLink && <div className="notice invite-link">{inviteLink}</div>}
-          <details className="room-settings">
-            <summary>
-              <span><strong>Cài đặt phòng</strong><small>Âm thanh, thành viên và phụ đề tùy chọn</small></span>
-              <span className="room-settings-toggle">Mở cài đặt</span>
-            </summary>
+                </select>
+              </label>
+            </div>
+            <div className="meeting-actions">
+              {isRoomHost && <>
+                <button className="toolbar-icon-button" title="Chia sẻ link mời" aria-label="Chia sẻ link mời" onClick={() => void rotateInvite()}>↗</button>
+                <button className={`toolbar-icon-button${roomLocked ? " active" : ""}`} title={roomLocked ? "Mở khóa phòng" : "Khóa phòng"} aria-label={roomLocked ? "Mở khóa phòng" : "Khóa phòng"} onClick={() => void toggleRoomLock()}>{roomLocked ? "▣" : "▢"}</button>
+              </>}
+              <button className="toolbar-icon-button" title="Cài đặt phòng" aria-label="Cài đặt phòng" onClick={() => setRoomSettingsOpen(true)}>⚙</button>
+              <button className="button danger toolbar-end-button" onClick={() => void leaveRoom()}>{isRoomHost ? "Kết thúc" : "Rời phòng"}</button>
+            </div>
+          </div>
+          {roomSettingsOpen && <>
+            <button className="room-settings-backdrop" aria-label="Đóng cài đặt phòng" onClick={() => setRoomSettingsOpen(false)} />
+            <aside className="room-settings-drawer" aria-label="Cài đặt phòng">
+              <header>
+                <div><strong>Cài đặt phòng</strong><small>Âm thanh, thành viên và quyền riêng tư</small></div>
+                <button className="toolbar-icon-button" title="Đóng cài đặt" aria-label="Đóng cài đặt" onClick={() => setRoomSettingsOpen(false)}>×</button>
+              </header>
             <div className="room-settings-body">
               {isRoomHost && <div className="room-admin">
                 <section>
@@ -1071,11 +1209,11 @@ function App() {
               </div>}
               <div className="privacy-warning">Media cuộc gọi đi qua hạ tầng LiveKit; cuộc gọi không có mã hóa đầu cuối (E2EE). Khi đồng ý, đoạn âm thanh được gửi tới Gemini để nhận dạng; phụ đề được xử lý bởi {translationProvider}. Audio và transcript không được lưu vào database hoặc file.</div>
             </div>
-          </details>
+            </aside>
+          </>}
           <section className="room-chat">
             <header>
-              <div><strong>Trò chuyện</strong><small>Bản gốc và bản dịch theo ngôn ngữ bạn đã chọn. Lịch sử chỉ được giữ trong tab hiện tại.</small></div>
-              <span className="room-chat-language">Ngôn ngữ nhận: {targetLanguages.find((language) => language.code === meetingTargetLanguage)?.name || meetingTargetLanguage.toUpperCase()}</span>
+              <span className="room-chat-language">Dịch tự động: {meetingSourceLanguage.toUpperCase()} ⇄ {meetingTargetLanguage.toUpperCase()}</span>
               <span className={`room-chat-status ${roomChatStatus}`}>
                 <i />
                 {roomChatStatus === "connected" ? "Đã kết nối" : roomChatStatus === "connecting" ? "Đang kết nối…" : "Mất kết nối"}
@@ -1084,23 +1222,47 @@ function App() {
             </header>
             <div className="room-chat-feed" aria-live="polite" ref={roomChatFeedRef}>
               {roomChat.length === 0
-                ? <div className="room-chat-empty"><span className="room-chat-empty-icon">✳</span><strong>Chưa có tin nhắn</strong><span>Hãy gửi lời chào để bắt đầu cuộc trò chuyện.</span></div>
+                ? <div className="room-chat-empty">
+                  <span className="room-chat-empty-icon" aria-hidden="true">⌁</span>
+                  <strong>Phòng họp đã sẵn sàng</strong>
+                  <span>Bắt đầu cuộc trò chuyện bằng một lời chào.</span>
+                  <div className="room-chat-suggestions">
+                    {["Xin chào, bạn nghe rõ không?", "Chúng ta bắt đầu nhé"].map((suggestion) =>
+                      <button
+                        key={suggestion}
+                        type="button"
+                        disabled={chatSending || roomChatStatus !== "connected"}
+                        onClick={() => void sendRoomChat(suggestion)}
+                      >{suggestion}</button>
+                    )}
+                  </div>
+                </div>
                 : roomChat.map((item) => {
                   const isOwnMessage = item.senderId === user.id;
-                  const hasLanguageCodes = Boolean(item.sourceLanguage && item.targetLanguage);
-                  const unchanged = !isOwnMessage && (hasLanguageCodes
-                    ? item.sourceLanguage?.split("-")[0].toLowerCase() === item.targetLanguage?.split("-")[0].toLowerCase()
-                    : item.sourceText.trim() === item.translatedText?.trim());
+                  const sameLanguage = Boolean(item.sourceLanguage && item.targetLanguage) &&
+                    item.sourceLanguage?.split("-")[0].toLowerCase() === item.targetLanguage?.split("-")[0].toLowerCase();
+                  const unchanged = !isOwnMessage && (sameLanguage || item.sourceText.trim() === item.translatedText?.trim());
                   return <article className={`room-chat-message${isOwnMessage ? " own" : unchanged ? " same-language" : ""}`} key={item.messageId}>
                     <div className="room-chat-message-meta">
                       <strong>{item.senderId === user.id ? "Bạn" : `Thành viên ${item.senderId.slice(0, 8)}`}</strong>
                       <time dateTime={item.createdAt}>{new Date(item.createdAt).toLocaleTimeString("vi-VN", { hour: "2-digit", minute: "2-digit" })}</time>
                     </div>
-                    {isOwnMessage || unchanged || !item.translatedText || !item.targetLanguage
+                    {unchanged || !item.translatedText || !item.targetLanguage
                       ? <div className="room-chat-copy original">
                         <small>{isOwnMessage ? "Tin nhắn của bạn" : "Tin nhắn gốc"}</small>
                         <p>{item.sourceText}</p>
                       </div>
+                      : isOwnMessage
+                        ? <>
+                          <div className="room-chat-copy original">
+                            <small>Tin nhắn gốc của bạn</small>
+                            <p>{item.sourceText}</p>
+                          </div>
+                          {!sameLanguage && <div className="room-chat-copy translated">
+                            <small>Bản dịch gửi đi · {targetLanguages.find((language) => language.code === item.targetLanguage)?.name || item.targetLanguage.toUpperCase()}</small>
+                            <p>{item.translatedText}</p>
+                          </div>}
+                        </>
                       : <>
                         <div className="room-chat-copy translated">
                           <small>Bản dịch · {targetLanguages.find((language) => language.code === item.targetLanguage)?.name || item.targetLanguage.toUpperCase()}</small>
@@ -1111,21 +1273,59 @@ function App() {
                           <p>{item.sourceText}</p>
                         </div>
                       </>}
+                    <div className="room-chat-message-actions">
+                      <button
+                        type="button"
+                        title="Nghe phát âm"
+                        aria-label="Nghe phát âm"
+                        onClick={() => speakRoomMessage(item)}
+                      >♫</button>
+                      <button
+                        type="button"
+                        title="Sao chép nội dung"
+                        aria-label="Sao chép nội dung"
+                        onClick={() => void copyText(
+                          isOwnMessage ? item.sourceText : item.translatedText || item.sourceText,
+                          "Đã sao chép tin nhắn."
+                        )}
+                      >⧉</button>
+                    </div>
                   </article>;
                 })}
             </div>
-            <form className="room-chat-compose" onSubmit={(event) => void sendRoomChat(event)}>
+            <form className="room-chat-compose" onSubmit={(event) => { event.preventDefault(); void sendRoomChat(); }}>
+              <div className="room-chat-composer">
+                <button
+                  type="button"
+                  className={`composer-icon-button${voiceInputEnabled ? " active" : ""}`}
+                  title="Nhập giọng nói. Âm thanh có thể được gửi tới nhà cung cấp nhận dạng của trình duyệt."
+                  aria-label={voiceInputEnabled ? "Tắt nhập giọng nói" : "Bật nhập giọng nói"}
+                  aria-pressed={voiceInputEnabled}
+                  onClick={toggleVoiceInput}
+                >{voiceInputEnabled ? "◉" : "♩"}</button>
               <textarea
+                ref={chatComposerRef}
                 value={chatDraft}
                 maxLength={2000}
-                onChange={(event) => setChatDraft(event.target.value)}
+                onChange={(event) => {
+                  setChatDraft(event.target.value);
+                  event.currentTarget.style.height = "auto";
+                  event.currentTarget.style.height = `${Math.min(event.currentTarget.scrollHeight, 160)}px`;
+                }}
                 placeholder="Viết tin nhắn của bạn…"
                 aria-label="Tin nhắn trong phòng"
                 required
               />
-              <button className="button primary" disabled={!chatDraft.trim() || chatSending || roomChatStatus !== "connected"}>
-                {chatSending ? "Đang dịch…" : roomChatStatus === "connecting" ? "Đang kết nối…" : roomChatStatus === "disconnected" ? "Mất kết nối" : "Gửi"}
-              </button>
+                <div className="composer-footer">
+                  <span>Dịch sang {targetLanguages.find((language) => language.code === meetingTargetLanguage)?.name || meetingTargetLanguage.toUpperCase()}</span>
+                  <button
+                    className="composer-send-button"
+                    title={chatSending ? "Đang gửi" : "Gửi tin nhắn"}
+                    aria-label="Gửi tin nhắn"
+                    disabled={!chatDraft.trim() || chatSending || roomChatStatus !== "connected"}
+                  >{chatSending ? "…" : "➤"}</button>
+                </div>
+              </div>
             </form>
           </section>
           {roomToken && (microphoneEnabled || cameraEnabled) && <LiveKitRoom

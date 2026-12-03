@@ -63,13 +63,13 @@ async function translateAndPublish(roomId: string, livekitIdentity: string, tran
   if (!speaker || !transcript.trim()) return;
   const recipients = await prisma.roomMember.findMany({
     where: { roomId, status: "approved", leftAt: null, receiveCaptions: true },
-    select: { targetLanguage: true }
+    select: { sourceLanguage: true, targetLanguage: true }
   });
   const events = await translateCaption({
     speakerId: speaker.userId,
     text: transcript,
     sourceLanguage: speaker.sourceLanguage || undefined,
-    targetLanguages: recipients.map((recipient) => recipient.targetLanguage)
+    targetLanguages: recipients.map((recipient) => recipient.sourceLanguage || recipient.targetLanguage)
   }, getTranslationProvider());
   for (const event of events) {
     const speakerStillConsenting = await prisma.roomMember.count({
@@ -89,7 +89,10 @@ async function translateAndPublish(roomId: string, livekitIdentity: string, tran
         status: "approved",
         leftAt: null,
         receiveCaptions: true,
-        targetLanguage: event.targetLanguage
+        OR: [
+          { sourceLanguage: event.targetLanguage },
+          { sourceLanguage: null, targetLanguage: event.targetLanguage }
+        ]
       }
     });
     if (stillReceiving) {
