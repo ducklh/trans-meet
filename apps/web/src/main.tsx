@@ -10,7 +10,7 @@ const LIVEKIT_FALLBACK = import.meta.env.VITE_LIVEKIT_URL || "ws://localhost:788
 const ACTIVE_ROOM_SESSION_KEY = "trans-meet.active-room-id";
 const ROOM_CHAT_SESSION_KEY = "trans-meet.room-chat";
 const ROOM_ID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
-const VOICE_SEND_IDLE_MS = 900;
+const VOICE_SEND_IDLE_MS = 2000;
 
 type User = { id: string; email: string; emailVerified: boolean };
 type RoomInfo = { id: string; code: string; name: string; realtimeEnabled?: boolean };
@@ -39,6 +39,8 @@ type SpeechRecognitionLike = {
   lang: string;
   continuous: boolean;
   interimResults: boolean;
+  onspeechstart?: (() => void) | null;
+  onspeechend?: (() => void) | null;
   onresult: ((event: { resultIndex: number; results: ArrayLike<SpeechRecognitionResultLike> }) => void) | null;
   onerror: ((event: { error: string }) => void) | null;
   onend: (() => void) | null;
@@ -173,6 +175,7 @@ function App() {
   const chatComposerRef = useRef<HTMLTextAreaElement | null>(null);
   const speechRecognitionRef = useRef<SpeechRecognitionLike | null>(null);
   const voiceTranscriptRef = useRef("");
+  const voiceSpeechActiveRef = useRef(false);
   const voiceSendTimerRef = useRef<number | undefined>(undefined);
   const voiceSendQueueRef = useRef<string[]>([]);
   const voiceSendInFlightRef = useRef(false);
@@ -465,7 +468,10 @@ function App() {
     if (voiceSendTimerRef.current !== undefined) window.clearTimeout(voiceSendTimerRef.current);
     voiceTranscriptRef.current = "";
     voiceSendQueueRef.current = [];
+    voiceSpeechActiveRef.current = false;
     if (speechRecognitionRef.current) {
+      speechRecognitionRef.current.onspeechstart = null;
+      speechRecognitionRef.current.onspeechend = null;
       speechRecognitionRef.current.onresult = null;
       speechRecognitionRef.current.onerror = null;
       speechRecognitionRef.current.onend = null;
@@ -783,6 +789,11 @@ function App() {
     sendNextVoiceMessage();
   }
 
+  function scheduleVoiceTranscriptFlush() {
+    if (voiceSendTimerRef.current !== undefined) return;
+    voiceSendTimerRef.current = window.setTimeout(flushVoiceTranscript, VOICE_SEND_IDLE_MS);
+  }
+
   async function copyText(text: string, successMessage: string) {
     try {
       await navigator.clipboard.writeText(text);
@@ -796,6 +807,7 @@ function App() {
     if (speechRecognitionRef.current) {
       speechRecognitionRef.current.stop();
       speechRecognitionRef.current = null;
+      voiceSpeechActiveRef.current = false;
       setVoiceInputEnabled(false);
       return;
     }
@@ -808,11 +820,21 @@ function App() {
       setMessage("Trình duyệt này chưa hỗ trợ nhập giọng nói.");
       return;
     }
-    if (!window.confirm("Nhập giọng nói sẽ gửi âm thanh tới nhà cung cấp nhận dạng của trình duyệt. Sau khi nhận dạng xong một câu và bạn ngừng nói, tin nhắn sẽ tự động được gửi và dịch. Bạn có muốn tiếp tục?")) return;
     const recognition = new Recognition();
     recognition.lang = meetingSourceLanguage === "auto" ? navigator.language : meetingSourceLanguage;
     recognition.continuous = true;
     recognition.interimResults = false;
+    recognition.onspeechstart = () => {
+      voiceSpeechActiveRef.current = true;
+      if (voiceSendTimerRef.current !== undefined) {
+        window.clearTimeout(voiceSendTimerRef.current);
+        voiceSendTimerRef.current = undefined;
+      }
+    };
+    recognition.onspeechend = () => {
+      voiceSpeechActiveRef.current = false;
+      scheduleVoiceTranscriptFlush();
+    };
     recognition.onresult = (event) => {
       const transcript = Array.from(event.results)
         .slice(event.resultIndex)
@@ -822,12 +844,12 @@ function App() {
         .join(" ");
       if (transcript) {
         voiceTranscriptRef.current = `${voiceTranscriptRef.current} ${transcript}`.trim();
-        if (voiceSendTimerRef.current !== undefined) window.clearTimeout(voiceSendTimerRef.current);
-        voiceSendTimerRef.current = window.setTimeout(flushVoiceTranscript, VOICE_SEND_IDLE_MS);
+        if (!voiceSpeechActiveRef.current) scheduleVoiceTranscriptFlush();
       }
     };
     recognition.onerror = (event) => {
       speechRecognitionRef.current = null;
+      voiceSpeechActiveRef.current = false;
       setVoiceInputEnabled(false);
       flushVoiceTranscript();
       setMessage(event.error === "not-allowed"
@@ -838,8 +860,9 @@ function App() {
     };
     recognition.onend = () => {
       speechRecognitionRef.current = null;
+      voiceSpeechActiveRef.current = false;
       setVoiceInputEnabled(false);
-      flushVoiceTranscript();
+      scheduleVoiceTranscriptFlush();
     };
     try {
       recognition.start();
@@ -1038,7 +1061,10 @@ function App() {
     }
     voiceTranscriptRef.current = "";
     voiceSendQueueRef.current = [];
+    voiceSpeechActiveRef.current = false;
     if (speechRecognitionRef.current) {
+      speechRecognitionRef.current.onspeechstart = null;
+      speechRecognitionRef.current.onspeechend = null;
       speechRecognitionRef.current.onresult = null;
       speechRecognitionRef.current.onerror = null;
       speechRecognitionRef.current.onend = null;
@@ -1432,8 +1458,8 @@ function App() {
                 <button
                   type="button"
                   className={`composer-icon-button${voiceInputEnabled ? " active" : ""}`}
-                  title="Nói; khi nhận dạng xong câu và bạn ngừng nói, tin nhắn sẽ tự động được gửi và dịch."
-                  aria-label={voiceInputEnabled ? "Tắt nhập giọng nói" : "Bật nhập giọng nói"}
+                  title={voiceInputEnabled ? "Tắt mic dịch" : "Bật mic để dịch"}
+                  aria-label={voiceInputEnabled ? "Tắt mic dịch" : "Bật mic để dịch"}
                   aria-pressed={voiceInputEnabled}
                   onClick={toggleVoiceInput}
                 >{voiceInputEnabled ? "◉" : "♩"}</button>
@@ -1451,7 +1477,7 @@ function App() {
                 required
               />
                 <div className="composer-footer">
-                  <span>{voiceInputEnabled ? "Ngừng nói để tự gửi · " : "Dịch sang "}{targetLanguages.find((language) => language.code === meetingTargetLanguage)?.name || meetingTargetLanguage.toUpperCase()}</span>
+                  <span>{voiceInputEnabled ? "Ngừng nói 2 giây để tự gửi · " : "Bật mic để dịch · "}{targetLanguages.find((language) => language.code === meetingTargetLanguage)?.name || meetingTargetLanguage.toUpperCase()}</span>
                   <button
                     className="composer-send-button"
                     title={chatSending ? "Đang gửi" : "Gửi tin nhắn"}
