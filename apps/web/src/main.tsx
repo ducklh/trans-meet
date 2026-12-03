@@ -39,7 +39,6 @@ type SpeechRecognitionLike = {
   lang: string;
   continuous: boolean;
   interimResults: boolean;
-  onspeechstart?: (() => void) | null;
   onspeechend?: (() => void) | null;
   onresult: ((event: { resultIndex: number; results: ArrayLike<SpeechRecognitionResultLike> }) => void) | null;
   onerror: ((event: { error: string }) => void) | null;
@@ -157,6 +156,7 @@ function App() {
   const [chatDraft, setChatDraft] = useState("");
   const [chatSending, setChatSending] = useState(false);
   const [voiceInputEnabled, setVoiceInputEnabled] = useState(false);
+  const [voiceTranscriptPreview, setVoiceTranscriptPreview] = useState("");
   const [roomSettingsOpen, setRoomSettingsOpen] = useState(false);
   const [languageSaving, setLanguageSaving] = useState(false);
   const [microphoneEnabled, setMicrophoneEnabled] = useState(false);
@@ -184,8 +184,10 @@ function App() {
   const chatComposerRef = useRef<HTMLTextAreaElement | null>(null);
   const speechRecognitionRef = useRef<SpeechRecognitionLike | null>(null);
   const voiceTranscriptRef = useRef("");
-  const voiceSpeechActiveRef = useRef(false);
+  const voiceInterimTranscriptRef = useRef("");
+  const voiceInputRequestedRef = useRef(false);
   const voiceSendTimerRef = useRef<number | undefined>(undefined);
+  const voiceRestartTimerRef = useRef<number | undefined>(undefined);
   const voiceSendQueueRef = useRef<string[]>([]);
   const voiceSendInFlightRef = useRef(false);
   const chatSendingRef = useRef(false);
@@ -475,11 +477,12 @@ function App() {
 
   useEffect(() => () => {
     if (voiceSendTimerRef.current !== undefined) window.clearTimeout(voiceSendTimerRef.current);
+    if (voiceRestartTimerRef.current !== undefined) window.clearTimeout(voiceRestartTimerRef.current);
     voiceTranscriptRef.current = "";
+    voiceInterimTranscriptRef.current = "";
     voiceSendQueueRef.current = [];
-    voiceSpeechActiveRef.current = false;
+    voiceInputRequestedRef.current = false;
     if (speechRecognitionRef.current) {
-      speechRecognitionRef.current.onspeechstart = null;
       speechRecognitionRef.current.onspeechend = null;
       speechRecognitionRef.current.onresult = null;
       speechRecognitionRef.current.onerror = null;
@@ -791,15 +794,17 @@ function App() {
       window.clearTimeout(voiceSendTimerRef.current);
       voiceSendTimerRef.current = undefined;
     }
-    const transcript = voiceTranscriptRef.current.trim();
+    const transcript = `${voiceTranscriptRef.current} ${voiceInterimTranscriptRef.current}`.trim();
     voiceTranscriptRef.current = "";
+    voiceInterimTranscriptRef.current = "";
+    setVoiceTranscriptPreview("");
     if (!transcript) return;
     voiceSendQueueRef.current.push(transcript);
     sendNextVoiceMessage();
   }
 
   function scheduleVoiceTranscriptFlush() {
-    if (voiceSendTimerRef.current !== undefined) return;
+    if (voiceSendTimerRef.current !== undefined) window.clearTimeout(voiceSendTimerRef.current);
     voiceSendTimerRef.current = window.setTimeout(flushVoiceTranscript, VOICE_SEND_IDLE_MS);
   }
 
@@ -812,65 +817,56 @@ function App() {
     }
   }
 
-  function toggleVoiceInput() {
-    if (speechRecognitionRef.current) {
-      const recognition = speechRecognitionRef.current;
-      speechRecognitionRef.current = null;
-      voiceSpeechActiveRef.current = false;
-      setVoiceInputEnabled(false);
-      recognition.onspeechstart = null;
-      recognition.onspeechend = null;
-      recognition.onresult = null;
-      recognition.onerror = null;
-      recognition.onend = null;
-      flushVoiceTranscript();
-      recognition.stop();
-      return;
-    }
+  function startVoiceInput() {
     const speechWindow = window as Window & {
       SpeechRecognition?: SpeechRecognitionConstructor;
       webkitSpeechRecognition?: SpeechRecognitionConstructor;
     };
     const Recognition = speechWindow.SpeechRecognition || speechWindow.webkitSpeechRecognition;
     if (!Recognition) {
+      voiceInputRequestedRef.current = false;
       setMessage("Trình duyệt này chưa hỗ trợ nhập giọng nói.");
       return;
     }
     if (/\bCode\/\d/.test(navigator.userAgent)) {
+      voiceInputRequestedRef.current = false;
       setMessage("Nhập giọng nói không hoạt động ổn định trong trình duyệt tích hợp VS Code. Hãy mở http://localhost:3000 bằng Chrome hoặc Edge.");
       return;
     }
     const recognition = new Recognition();
     recognition.lang = meetingSourceLanguage === "auto" ? navigator.language : meetingSourceLanguage;
     recognition.continuous = true;
-    recognition.interimResults = false;
-    recognition.onspeechstart = () => {
-      voiceSpeechActiveRef.current = true;
-      if (voiceSendTimerRef.current !== undefined) {
-        window.clearTimeout(voiceSendTimerRef.current);
-        voiceSendTimerRef.current = undefined;
-      }
-    };
+    recognition.interimResults = true;
     recognition.onspeechend = () => {
-      voiceSpeechActiveRef.current = false;
-      scheduleVoiceTranscriptFlush();
+      if (voiceTranscriptRef.current || voiceInterimTranscriptRef.current) scheduleVoiceTranscriptFlush();
     };
     recognition.onresult = (event) => {
-      const transcript = Array.from(event.results)
-        .slice(event.resultIndex)
+      const changedResults = Array.from(event.results).slice(event.resultIndex);
+      const finalTranscript = changedResults
         .filter((result) => result.isFinal)
         .map((result) => result[0].transcript.trim())
         .filter(Boolean)
         .join(" ");
-      if (transcript) {
-        voiceTranscriptRef.current = `${voiceTranscriptRef.current} ${transcript}`.trim();
-        if (!voiceSpeechActiveRef.current) scheduleVoiceTranscriptFlush();
+      if (finalTranscript) {
+        voiceTranscriptRef.current = `${voiceTranscriptRef.current} ${finalTranscript}`.trim();
       }
+      voiceInterimTranscriptRef.current = Array.from(event.results)
+        .filter((result) => !result.isFinal)
+        .map((result) => result[0].transcript.trim())
+        .filter(Boolean)
+        .join(" ");
+      const transcript = `${voiceTranscriptRef.current} ${voiceInterimTranscriptRef.current}`.trim();
+      setVoiceTranscriptPreview(transcript);
+      if (transcript) scheduleVoiceTranscriptFlush();
     };
     recognition.onerror = (event) => {
       if (speechRecognitionRef.current !== recognition) return;
+      if (event.error === "no-speech") {
+        setMessage(speechRecognitionErrorMessages[event.error]);
+        return;
+      }
+      voiceInputRequestedRef.current = false;
       speechRecognitionRef.current = null;
-      voiceSpeechActiveRef.current = false;
       setVoiceInputEnabled(false);
       flushVoiceTranscript();
       setMessage(speechRecognitionErrorMessages[event.error] || (
@@ -880,10 +876,16 @@ function App() {
       ));
     };
     recognition.onend = () => {
-      speechRecognitionRef.current = null;
-      voiceSpeechActiveRef.current = false;
-      setVoiceInputEnabled(false);
-      scheduleVoiceTranscriptFlush();
+      if (speechRecognitionRef.current === recognition) speechRecognitionRef.current = null;
+      if (!voiceInputRequestedRef.current) {
+        setVoiceInputEnabled(false);
+        if (voiceTranscriptRef.current || voiceInterimTranscriptRef.current) scheduleVoiceTranscriptFlush();
+        return;
+      }
+      voiceRestartTimerRef.current = window.setTimeout(() => {
+        voiceRestartTimerRef.current = undefined;
+        if (voiceInputRequestedRef.current && !speechRecognitionRef.current) startVoiceInput();
+      }, 250);
     };
     try {
       recognition.start();
@@ -891,8 +893,37 @@ function App() {
       setVoiceInputEnabled(true);
       setMessage("");
     } catch (error) {
+      voiceInputRequestedRef.current = false;
+      setVoiceInputEnabled(false);
       setMessage(error instanceof Error ? `Không thể bật microphone: ${error.message}` : "Không thể bật microphone.");
     }
+  }
+
+  function toggleVoiceInput() {
+    if (!voiceInputRequestedRef.current) {
+      voiceInputRequestedRef.current = true;
+      startVoiceInput();
+      return;
+    }
+
+    voiceInputRequestedRef.current = false;
+    if (voiceRestartTimerRef.current !== undefined) {
+      window.clearTimeout(voiceRestartTimerRef.current);
+      voiceRestartTimerRef.current = undefined;
+    }
+    const recognition = speechRecognitionRef.current;
+    speechRecognitionRef.current = null;
+    setVoiceInputEnabled(false);
+    if (!recognition) {
+      flushVoiceTranscript();
+      return;
+    }
+    recognition.onspeechend = null;
+    recognition.onresult = null;
+    recognition.onerror = null;
+    recognition.onend = null;
+    flushVoiceTranscript();
+    recognition.stop();
   }
 
   function speakRoomMessage(item: RoomChatMessage) {
@@ -1076,15 +1107,20 @@ function App() {
   }
 
   async function leaveRoom() {
+    voiceInputRequestedRef.current = false;
     if (voiceSendTimerRef.current !== undefined) {
       window.clearTimeout(voiceSendTimerRef.current);
       voiceSendTimerRef.current = undefined;
     }
+    if (voiceRestartTimerRef.current !== undefined) {
+      window.clearTimeout(voiceRestartTimerRef.current);
+      voiceRestartTimerRef.current = undefined;
+    }
     voiceTranscriptRef.current = "";
+    voiceInterimTranscriptRef.current = "";
     voiceSendQueueRef.current = [];
-    voiceSpeechActiveRef.current = false;
+    setVoiceTranscriptPreview("");
     if (speechRecognitionRef.current) {
-      speechRecognitionRef.current.onspeechstart = null;
       speechRecognitionRef.current.onspeechend = null;
       speechRecognitionRef.current.onresult = null;
       speechRecognitionRef.current.onerror = null;
@@ -1488,6 +1524,12 @@ function App() {
                 ref={chatComposerRef}
                 value={chatDraft}
                 maxLength={2000}
+                onKeyDown={(event) => {
+                  if (event.key === "Enter" && (event.ctrlKey || event.metaKey) && !event.nativeEvent.isComposing) {
+                    event.preventDefault();
+                    void sendRoomChat();
+                  }
+                }}
                 onChange={(event) => {
                   setChatDraft(event.target.value);
                   event.currentTarget.style.height = "auto";
@@ -1497,8 +1539,13 @@ function App() {
                 aria-label="Tin nhắn trong phòng"
                 required
               />
+                {voiceInputEnabled && voiceTranscriptPreview && (
+                  <div className="voice-transcript-preview" aria-live="polite">
+                    <span>Đang nhận dạng</span>{voiceTranscriptPreview}
+                  </div>
+                )}
                 <div className="composer-footer">
-                  <span>{voiceInputEnabled ? "Ngừng nói 2 giây để tự gửi · " : "Bật mic để dịch · "}{targetLanguages.find((language) => language.code === meetingTargetLanguage)?.name || meetingTargetLanguage.toUpperCase()}</span>
+                  <span>{voiceInputEnabled ? "Ngừng nói 2 giây để gửi · đang nghe tiếp" : "Bật mic để dịch"} · {targetLanguages.find((language) => language.code === meetingTargetLanguage)?.name || meetingTargetLanguage.toUpperCase()} · Ctrl/Cmd+Enter gửi</span>
                   <button
                     className="composer-send-button"
                     title={chatSending ? "Đang gửi" : "Gửi tin nhắn"}

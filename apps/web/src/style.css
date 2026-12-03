@@ -199,7 +199,9 @@ body:has(.meeting-shell){height:100dvh;min-height:0;overflow:hidden}
 .composer-icon-button:hover,.composer-icon-button.active{background:#8b7bff18;color:#b9afff}
 .room-chat-composer textarea{grid-column:2;grid-row:1;min-width:0;width:100%;height:38px;min-height:38px;max-height:160px;resize:none;padding:9px 5px;border:0;background:transparent;color:#edf0f7;outline:0;font-size:13px;line-height:20px}
 .room-chat-composer textarea::placeholder{color:#727e91}
-.composer-footer{grid-column:2;display:flex;align-items:center;justify-content:space-between;gap:10px;min-height:32px;padding:4px 1px 0}
+.voice-transcript-preview{grid-column:2;grid-row:2;padding:2px 5px 5px;color:#c7cddd;font-size:12px;line-height:1.45;white-space:pre-wrap;overflow-wrap:anywhere}
+.voice-transcript-preview span{display:block;margin-bottom:3px;color:#a89cff;font-size:9px}
+.composer-footer{grid-column:2;grid-row:3;display:flex;align-items:center;justify-content:space-between;gap:10px;min-height:32px;padding:4px 1px 0}
 .composer-footer>span{color:#7f8ba0;font-size:10px}
 .composer-send-button{display:grid;place-items:center;width:31px;height:30px;border:0;border-radius:9px;background:#8171ed;color:white;font-size:15px;transition:filter .15s,opacity .15s}
 .composer-send-button:hover{filter:brightness(1.15)}
