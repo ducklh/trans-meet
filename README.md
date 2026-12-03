@@ -6,6 +6,8 @@
 
 Yêu cầu Docker Engine và Docker Compose plugin.
 
+Image ClamAV hiện chỉ có bản `linux/amd64`; trên máy Apple Silicon, Docker Desktop sẽ chạy image này qua giả lập amd64.
+
 ```sh
 cp .env.example .env
 docker compose up --build

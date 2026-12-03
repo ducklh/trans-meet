@@ -18,7 +18,7 @@ import {
 } from "@aws-sdk/client-s3";
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
 import { createPresignedPost } from "@aws-sdk/s3-presigned-post";
-import { AccessToken, AgentDispatchClient, RoomServiceClient } from "livekit-server-sdk";
+import { AccessToken, AgentDispatchClient, RoomServiceClient, ServerError } from "livekit-server-sdk";
 import { Queue } from "bullmq";
 import { Redis } from "ioredis";
 import nodemailer from "nodemailer";
@@ -137,6 +137,15 @@ async function disconnectLiveKitIdentity(roomId: string, identity: string): Prom
   const participants = await livekitService.listParticipants(roomId);
   if (!participants.some((participant) => participant.identity === identity)) return;
   await livekitService.removeParticipant(roomId, identity);
+}
+
+async function deleteLiveKitAgentDispatch(dispatchId: string, roomName: string): Promise<void> {
+  try {
+    await livekitAgentDispatch.deleteDispatch(dispatchId, roomName);
+  } catch (error) {
+    if (error instanceof ServerError && error.status === 404) return;
+    throw error;
+  }
 }
 
 async function disconnectUserFromRooms(userId: string): Promise<void> {
@@ -614,7 +623,7 @@ app.delete<{ Body: { password?: string } }>(
     disconnectLiveKitIdentity(member.roomId, member.livekitIdentity)
   ));
   await Promise.all(rooms.flatMap((room) => room.realtimeDispatchId
-    ? [livekitAgentDispatch.deleteDispatch(room.realtimeDispatchId, room.id)]
+    ? [deleteLiveKitAgentDispatch(room.realtimeDispatchId, room.id)]
     : []
   ));
   for (const job of jobs) {
@@ -1120,7 +1129,7 @@ app.post<{ Params: { id: string } }>("/api/v1/rooms/:id/close", async (request, 
   await Promise.all([
     ...members.map((member) => disconnectLiveKitIdentity(room.id, member.livekitIdentity)),
     ...(room.realtimeDispatchId
-      ? [livekitAgentDispatch.deleteDispatch(room.realtimeDispatchId, room.id)]
+      ? [deleteLiveKitAgentDispatch(room.realtimeDispatchId, room.id)]
       : [])
   ]);
   await redis.publish(`room:${room.id}:events`, JSON.stringify({ type: "room-closed" }));
@@ -1151,7 +1160,7 @@ app.patch<{ Params: { id: string }; Body: { enabled?: boolean } }>(
       await redis.publish(`room:${room.id}:events`, JSON.stringify({ type: "realtime-disabled" }));
       await redis.publish(`room:${room.id}:control`, JSON.stringify({ type: "realtime-disabled" }));
       if (room.realtimeDispatchId) {
-        await livekitAgentDispatch.deleteDispatch(room.realtimeDispatchId, room.id);
+        await deleteLiveKitAgentDispatch(room.realtimeDispatchId, room.id);
       }
       return { enabled: false };
     }
@@ -1194,7 +1203,7 @@ app.patch<{ Params: { id: string }; Body: { enabled?: boolean } }>(
         data: { realtimeDispatchId: dispatchId }
       });
     } catch (error) {
-      await livekitAgentDispatch.deleteDispatch(dispatchId, room.id).catch((cleanupError: unknown) => {
+      await deleteLiveKitAgentDispatch(dispatchId, room.id).catch((cleanupError: unknown) => {
         request.log.warn({
           roomId: room.id,
           error: cleanupError instanceof Error ? cleanupError.name : "unknown"
@@ -1207,7 +1216,7 @@ app.patch<{ Params: { id: string }; Body: { enabled?: boolean } }>(
       throw error;
     }
     if (!stored.count) {
-      await livekitAgentDispatch.deleteDispatch(dispatchId, room.id);
+      await deleteLiveKitAgentDispatch(dispatchId, room.id);
       return fail(reply, 409, "CONFLICT", "Realtime settings changed; refresh the room and try again.");
     }
     await recordAudit("room.realtime_enabled", user.id, room.id);

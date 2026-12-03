@@ -1,7 +1,8 @@
 import React, { useEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
-import { LiveKitRoom, VideoConference } from "@livekit/components-react";
+import { ControlBar, GridLayout, LiveKitRoom, ParticipantTile, RoomAudioRenderer, useTracks } from "@livekit/components-react";
 import "@livekit/components-styles";
+import { RoomEvent, Track } from "livekit-client";
 import "./style.css";
 
 const API = import.meta.env.VITE_API_URL || "/api/v1";
@@ -9,6 +10,7 @@ const LIVEKIT_FALLBACK = import.meta.env.VITE_LIVEKIT_URL || "ws://localhost:788
 const ACTIVE_ROOM_SESSION_KEY = "trans-meet.active-room-id";
 const ROOM_CHAT_SESSION_KEY = "trans-meet.room-chat";
 const ROOM_ID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+const VOICE_SEND_IDLE_MS = 900;
 
 type User = { id: string; email: string; emailVerified: boolean };
 type RoomInfo = { id: string; code: string; name: string; realtimeEnabled?: boolean };
@@ -44,6 +46,21 @@ type SpeechRecognitionLike = {
   stop(): void;
 };
 type SpeechRecognitionConstructor = new () => SpeechRecognitionLike;
+
+function MeetingMediaStage() {
+  const tracks = useTracks([
+    { source: Track.Source.Camera, withPlaceholder: true },
+    { source: Track.Source.ScreenShare, withPlaceholder: false }
+  ], { updateOnlyOn: [RoomEvent.ActiveSpeakersChanged], onlySubscribed: false });
+
+  return (
+    <div className="meeting-media-stage">
+      <GridLayout tracks={tracks}><ParticipantTile /></GridLayout>
+      <ControlBar controls={{ microphone: false, camera: false, chat: false, leave: false, settings: false }} />
+      <RoomAudioRenderer />
+    </div>
+  );
+}
 
 function roomChatSessionKey(roomId: string, userId: string): string {
   return `${ROOM_CHAT_SESSION_KEY}:${userId}:${roomId}`;
@@ -136,6 +153,7 @@ function App() {
   const [realtimeAvailable, setRealtimeAvailable] = useState(false);
   const [waitingRoomId, setWaitingRoomId] = useState("");
   const [pendingMembers, setPendingMembers] = useState<Array<{ userId: string; joinedAt: string }>>([]);
+  const [lobbyDecisionUserId, setLobbyDecisionUserId] = useState<string | null>(null);
   const [roomMembers, setRoomMembers] = useState<Array<{ userId: string; role: string }>>([]);
   const [inviteLink, setInviteLink] = useState("");
   const [targetFileLanguage, setTargetFileLanguage] = useState("vi");
@@ -153,9 +171,17 @@ function App() {
   const roomChatFeedRef = useRef<HTMLDivElement | null>(null);
   const chatComposerRef = useRef<HTMLTextAreaElement | null>(null);
   const speechRecognitionRef = useRef<SpeechRecognitionLike | null>(null);
+  const voiceTranscriptRef = useRef("");
+  const voiceSendTimerRef = useRef<number | undefined>(undefined);
+  const voiceSendQueueRef = useRef<string[]>([]);
+  const voiceSendInFlightRef = useRef(false);
+  const chatSendingRef = useRef(false);
+  const roomChatStatusRef = useRef(roomChatStatus);
+  const sendRoomChatRef = useRef<(text?: string, clearDraft?: boolean) => Promise<void>>(async () => {});
   const csrfRefreshRef = useRef<Promise<string> | null>(null);
   const sessionRestoreStartedRef = useRef(false);
   const chatReconnectTimerRef = useRef<number | undefined>(undefined);
+  roomChatStatusRef.current = roomChatStatus;
 
   async function refreshCsrfToken(): Promise<string> {
     if (!csrfRefreshRef.current) {
@@ -424,7 +450,7 @@ function App() {
 
   useEffect(() => {
     roomChatFeedRef.current?.scrollTo({ top: roomChatFeedRef.current.scrollHeight, behavior: "smooth" });
-  }, [roomChat]);
+  }, [roomChat, roomCaptions]);
 
   useEffect(() => {
     const textarea = chatComposerRef.current;
@@ -432,6 +458,22 @@ function App() {
     textarea.style.height = "auto";
     textarea.style.height = `${Math.min(textarea.scrollHeight, 160)}px`;
   }, [chatDraft]);
+
+  useEffect(() => () => {
+    if (voiceSendTimerRef.current !== undefined) window.clearTimeout(voiceSendTimerRef.current);
+    voiceTranscriptRef.current = "";
+    voiceSendQueueRef.current = [];
+    if (speechRecognitionRef.current) {
+      speechRecognitionRef.current.onresult = null;
+      speechRecognitionRef.current.onerror = null;
+      speechRecognitionRef.current.onend = null;
+      speechRecognitionRef.current.stop();
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!chatSending && roomChatStatus === "connected") sendNextVoiceMessage();
+  }, [chatSending, roomChatStatus]);
 
   useEffect(() => {
     if (!roomSettingsOpen) return;
@@ -664,9 +706,10 @@ function App() {
     }
   }
 
-  async function sendRoomChat(text = chatDraft) {
+  async function sendRoomChat(text = chatDraft, clearDraft = true) {
     const sourceText = text.trim();
-    if (!room || !user || roomChatStatus !== "connected" || !sourceText || chatSending) return;
+    if (!room || !user || roomChatStatus !== "connected" || !sourceText || chatSendingRef.current) return;
+    chatSendingRef.current = true;
     setChatSending(true);
     try {
       const result = await request<{
@@ -693,13 +736,43 @@ function App() {
             translatedText: result.translatedText,
             createdAt: result.createdAt
           }]);
-      setChatDraft("");
+      if (clearDraft) setChatDraft("");
       setMessage("");
     } catch (error) {
       setMessage(error instanceof Error ? error.message : "Không thể gửi hoặc dịch tin nhắn.");
     } finally {
+      chatSendingRef.current = false;
       setChatSending(false);
     }
+  }
+
+  sendRoomChatRef.current = sendRoomChat;
+
+  function sendNextVoiceMessage() {
+    if (
+      voiceSendInFlightRef.current ||
+      chatSendingRef.current ||
+      roomChatStatusRef.current !== "connected"
+    ) return;
+    const transcript = voiceSendQueueRef.current.shift();
+    if (!transcript) return;
+    voiceSendInFlightRef.current = true;
+    void sendRoomChatRef.current(transcript, false).finally(() => {
+      voiceSendInFlightRef.current = false;
+      sendNextVoiceMessage();
+    });
+  }
+
+  function flushVoiceTranscript() {
+    if (voiceSendTimerRef.current !== undefined) {
+      window.clearTimeout(voiceSendTimerRef.current);
+      voiceSendTimerRef.current = undefined;
+    }
+    const transcript = voiceTranscriptRef.current.trim();
+    voiceTranscriptRef.current = "";
+    if (!transcript) return;
+    voiceSendQueueRef.current.push(transcript);
+    sendNextVoiceMessage();
   }
 
   async function copyText(text: string, successMessage: string) {
@@ -727,7 +800,7 @@ function App() {
       setMessage("Trình duyệt này chưa hỗ trợ nhập giọng nói.");
       return;
     }
-    if (!window.confirm("Nhập giọng nói dùng dịch vụ nhận dạng của trình duyệt. Âm thanh có thể được gửi tới nhà cung cấp trình duyệt để xử lý. Bạn có muốn tiếp tục?")) return;
+    if (!window.confirm("Nhập giọng nói sẽ gửi âm thanh tới nhà cung cấp nhận dạng của trình duyệt. Sau khi nhận dạng xong một câu và bạn ngừng nói, tin nhắn sẽ tự động được gửi và dịch. Bạn có muốn tiếp tục?")) return;
     const recognition = new Recognition();
     recognition.lang = meetingSourceLanguage === "auto" ? navigator.language : meetingSourceLanguage;
     recognition.continuous = true;
@@ -740,26 +813,25 @@ function App() {
         .filter(Boolean)
         .join(" ");
       if (transcript) {
-        setChatDraft((current) => `${current}${current.trim() ? " " : ""}${transcript}`);
-        requestAnimationFrame(() => {
-          const textarea = chatComposerRef.current;
-          if (textarea) {
-            textarea.style.height = "auto";
-            textarea.style.height = `${Math.min(textarea.scrollHeight, 160)}px`;
-          }
-        });
+        voiceTranscriptRef.current = `${voiceTranscriptRef.current} ${transcript}`.trim();
+        if (voiceSendTimerRef.current !== undefined) window.clearTimeout(voiceSendTimerRef.current);
+        voiceSendTimerRef.current = window.setTimeout(flushVoiceTranscript, VOICE_SEND_IDLE_MS);
       }
     };
     recognition.onerror = (event) => {
       speechRecognitionRef.current = null;
       setVoiceInputEnabled(false);
+      flushVoiceTranscript();
       setMessage(event.error === "not-allowed"
         ? "Bạn chưa cấp quyền microphone cho nhập giọng nói."
+        : event.error === "no-speech"
+          ? "Chưa nhận được giọng nói. Hãy thử nói lại."
         : "Nhận dạng giọng nói bị gián đoạn.");
     };
     recognition.onend = () => {
       speechRecognitionRef.current = null;
       setVoiceInputEnabled(false);
+      flushVoiceTranscript();
     };
     try {
       recognition.start();
@@ -952,8 +1024,19 @@ function App() {
   }
 
   async function leaveRoom() {
-    speechRecognitionRef.current?.stop();
-    speechRecognitionRef.current = null;
+    if (voiceSendTimerRef.current !== undefined) {
+      window.clearTimeout(voiceSendTimerRef.current);
+      voiceSendTimerRef.current = undefined;
+    }
+    voiceTranscriptRef.current = "";
+    voiceSendQueueRef.current = [];
+    if (speechRecognitionRef.current) {
+      speechRecognitionRef.current.onresult = null;
+      speechRecognitionRef.current.onerror = null;
+      speechRecognitionRef.current.onend = null;
+      speechRecognitionRef.current.stop();
+      speechRecognitionRef.current = null;
+    }
     setVoiceInputEnabled(false);
     setRoomSettingsOpen(false);
     let leaveError: string | null = null;
@@ -982,7 +1065,8 @@ function App() {
   }
 
   async function decideLobbyMember(userId: string, action: "approve" | "reject") {
-    if (!room) return;
+    if (!room || lobbyDecisionUserId) return;
+    setLobbyDecisionUserId(userId);
     try {
       await request(`/rooms/${room.id}/approve`, {
         method: "POST",
@@ -991,6 +1075,8 @@ function App() {
       setPendingMembers((members) => members.filter((member) => member.userId !== userId));
     } catch (error) {
       setMessage(error instanceof Error ? error.message : "Không thể cập nhật yêu cầu.");
+    } finally {
+      setLobbyDecisionUserId(null);
     }
   }
 
@@ -1094,35 +1180,57 @@ function App() {
               <span className="meeting-room-code">Mã {room.code}</span>
               <button className="toolbar-icon-button" title="Sao chép mã phòng" aria-label="Sao chép mã phòng" onClick={() => void copyText(room.code, "Đã sao chép mã phòng.")}>⧉</button>
             </div>
-            <div className="room-language-pills" aria-label="Ngôn ngữ giao tiếp">
-              <label className="language-pill">
-                <span className="sr-only">Ngôn ngữ của tôi</span>
-                <select
-              value={meetingSourceLanguage}
-              disabled={languageSaving}
-              onChange={(event) => void updateRoomPreferences({ sourceLanguage: event.target.value })}
-            >
-              {sourceLanguages.map((language) => <option key={language.code} value={language.code}>{language.name}</option>)}
-                </select>
-              </label>
-            <button
-              type="button"
-              className="language-swap-button"
-              disabled={languageSaving || meetingSourceLanguage === "auto"}
-              onClick={() => void swapMeetingLanguages()}
-              aria-label="Đổi chiều ngôn ngữ"
-              title={meetingSourceLanguage === "auto" ? "Chọn ngôn ngữ nói để đổi chiều" : "Đổi chiều ngôn ngữ"}
-            >⇄</button>
-              <label className="language-pill">
-                <span className="sr-only">Ngôn ngữ dịch ra (Đối phương)</span>
-                <select
-              value={meetingTargetLanguage}
-              disabled={languageSaving}
-              onChange={(event) => void updateRoomPreferences({ targetLanguage: event.target.value })}
-            >
-              {targetLanguages.map((language) => <option key={language.code} value={language.code}>{language.name}</option>)}
-                </select>
-              </label>
+            <div className="meeting-header-center">
+              <div className="room-language-pills" aria-label="Ngôn ngữ giao tiếp">
+                <label className="language-pill">
+                  <span className="sr-only">Ngôn ngữ của tôi</span>
+                  <select
+                    value={meetingSourceLanguage}
+                    disabled={languageSaving}
+                    onChange={(event) => void updateRoomPreferences({ sourceLanguage: event.target.value })}
+                  >
+                    {sourceLanguages.map((language) => <option key={language.code} value={language.code}>{language.name}</option>)}
+                  </select>
+                </label>
+                <button
+                  type="button"
+                  className="language-swap-button"
+                  disabled={languageSaving || meetingSourceLanguage === "auto"}
+                  onClick={() => void swapMeetingLanguages()}
+                  aria-label="Đổi chiều ngôn ngữ"
+                  title={meetingSourceLanguage === "auto" ? "Chọn ngôn ngữ nói để đổi chiều" : "Đổi chiều ngôn ngữ"}
+                >⇄</button>
+                <label className="language-pill">
+                  <span className="sr-only">Ngôn ngữ dịch ra (Đối phương)</span>
+                  <select
+                    value={meetingTargetLanguage}
+                    disabled={languageSaving}
+                    onChange={(event) => void updateRoomPreferences({ targetLanguage: event.target.value })}
+                  >
+                    {targetLanguages.map((language) => <option key={language.code} value={language.code}>{language.name}</option>)}
+                  </select>
+                </label>
+              </div>
+              <div className="meeting-media-toggles" aria-label="Điều khiển microphone và camera">
+                <button
+                  type="button"
+                  className={`meeting-media-toggle${microphoneEnabled ? " active" : ""}`}
+                  disabled={mediaConnecting}
+                  onClick={() => microphoneEnabled ? disableRoomMedia("microphone") : void enableRoomMedia("microphone")}
+                  aria-label={microphoneEnabled ? "Tắt mic" : "Bật mic"}
+                  aria-pressed={microphoneEnabled}
+                  title={microphoneEnabled ? "Tắt mic" : "Bật mic"}
+                ><span aria-hidden="true">♩</span><span className="meeting-media-label">Mic</span></button>
+                <button
+                  type="button"
+                  className={`meeting-media-toggle${cameraEnabled ? " active" : ""}`}
+                  disabled={mediaConnecting}
+                  onClick={() => cameraEnabled ? disableRoomMedia("camera") : void enableRoomMedia("camera")}
+                  aria-label={cameraEnabled ? "Tắt camera" : "Bật camera"}
+                  aria-pressed={cameraEnabled}
+                  title={cameraEnabled ? "Tắt camera" : "Bật camera"}
+                ><span aria-hidden="true">▣</span><span className="meeting-media-label">Camera</span></button>
+              </div>
             </div>
             <div className="meeting-actions">
               {isRoomHost && <>
@@ -1133,6 +1241,21 @@ function App() {
               <button className="button danger toolbar-end-button" onClick={() => void leaveRoom()}>{isRoomHost ? "Kết thúc" : "Rời phòng"}</button>
             </div>
           </div>
+          {isRoomHost && pendingMembers.length > 0 && !roomSettingsOpen && <aside className="lobby-request-popup" role="region" aria-label="Yêu cầu tham gia phòng" aria-live="polite">
+            <header>
+              <div><strong>Có người xin vào phòng</strong><small>{pendingMembers.length} yêu cầu đang chờ bạn xác nhận</small></div>
+              <span aria-hidden="true">●</span>
+            </header>
+            <div className="lobby-request-list">
+              {pendingMembers.map((member) => <div className="lobby-request" key={member.userId}>
+                <div><strong>Thành viên · {member.userId.slice(0, 8)}</strong><time>{new Date(member.joinedAt).toLocaleTimeString("vi-VN", { hour: "2-digit", minute: "2-digit" })}</time></div>
+                <div className="lobby-request-actions">
+                  <button className="button primary" disabled={lobbyDecisionUserId !== null} onClick={() => void decideLobbyMember(member.userId, "approve")}>{lobbyDecisionUserId === member.userId ? "Đang xử lý…" : "Duyệt"}</button>
+                  <button className="button secondary reject" disabled={lobbyDecisionUserId !== null} onClick={() => void decideLobbyMember(member.userId, "reject")}>Từ chối</button>
+                </div>
+              </div>)}
+            </div>
+          </aside>}
           {roomSettingsOpen && <>
             <button className="room-settings-backdrop" aria-label="Đóng cài đặt phòng" onClick={() => setRoomSettingsOpen(false)} />
             <aside className="room-settings-drawer" aria-label="Cài đặt phòng">
@@ -1147,8 +1270,8 @@ function App() {
                   {pendingMembers.length === 0 && <span className="room-settings-empty">Không có yêu cầu đang chờ.</span>}
                   {pendingMembers.map((member) => <div className="room-member" key={member.userId}>
                     <span>{member.userId}</span>
-                    <button className="text-button" onClick={() => void decideLobbyMember(member.userId, "approve")}>Duyệt</button>
-                    <button className="text-button reject" onClick={() => void decideLobbyMember(member.userId, "reject")}>Từ chối</button>
+                    <button className="text-button" disabled={lobbyDecisionUserId !== null} onClick={() => void decideLobbyMember(member.userId, "approve")}>Duyệt</button>
+                    <button className="text-button reject" disabled={lobbyDecisionUserId !== null} onClick={() => void decideLobbyMember(member.userId, "reject")}>Từ chối</button>
                   </div>)}
                 </section>
                 <section>
@@ -1159,30 +1282,10 @@ function App() {
                   </div>)}
                 </section>
               </div>}
-              <div className="room-media-controls">
-                <div>
-                  <strong>Chat là chế độ mặc định</strong>
-                  <p>Mic và camera tắt cho đến khi bạn chủ động bật.</p>
-                </div>
-                <button
-                  className={microphoneEnabled ? "button primary" : "button secondary"}
-                  disabled={mediaConnecting}
-                  onClick={() => microphoneEnabled ? disableRoomMedia("microphone") : void enableRoomMedia("microphone")}
-                >
-                  {mediaConnecting ? "Đang kết nối…" : microphoneEnabled ? "Tắt mic" : "Bật mic"}
-                </button>
-                <button
-                  className={cameraEnabled ? "button primary" : "button secondary"}
-                  disabled={mediaConnecting}
-                  onClick={() => cameraEnabled ? disableRoomMedia("camera") : void enableRoomMedia("camera")}
-                >
-                  {mediaConnecting ? "Đang kết nối…" : cameraEnabled ? "Tắt camera" : "Bật camera"}
-                </button>
-              </div>
               <div className="meeting-controls">
                 <div>
                   <strong>Phụ đề giọng nói</strong>
-                  <p>Chỉ gửi âm thanh tới Gemini khi bạn đồng ý và host bật xử lý phụ đề.</p>
+                  <p>Chỉ gửi âm thanh tới Gemini khi bạn đồng ý và host bật xử lý phụ đề. Câu nói sẽ được tự dịch vào chat sau khi nhận dạng xong và bạn ngừng nói.</p>
                   <label className="consent-option">
                     <input type="checkbox" checked={sttConsent} onChange={(event) => void updateRoomPreferences({ sttConsent: event.target.checked })} />
                     Tôi đồng ý gửi âm thanh của mình tới Gemini để nhận dạng giọng nói.
@@ -1197,20 +1300,25 @@ function App() {
                 </button>}
                 {!realtimeAvailable && !room.realtimeEnabled && <span>Chưa cấu hình Gemini API key cho xử lý giọng nói.</span>}
               </div>
-              {receiveCaptions && room.realtimeEnabled && <div className="captions-panel" aria-live="polite">
-                <strong>Phụ đề của bạn</strong>
-                {roomCaptions.length
-                  ? roomCaptions.map((caption) => <article key={`${caption.createdAt}-${caption.speakerId}-${caption.targetLanguage}`}>
-                    <small>{new Date(caption.createdAt).toLocaleTimeString()}</small>
-                    <p>{caption.translatedText}</p>
-                    <span>{caption.sourceText}</span>
-                  </article>)
-                  : <span>Phụ đề sẽ xuất hiện khi có thành viên đã đồng ý nói.</span>}
-              </div>}
               <div className="privacy-warning">Media cuộc gọi đi qua hạ tầng LiveKit; cuộc gọi không có mã hóa đầu cuối (E2EE). Khi đồng ý, đoạn âm thanh được gửi tới Gemini để nhận dạng; phụ đề được xử lý bởi {translationProvider}. Audio và transcript không được lưu vào database hoặc file.</div>
             </div>
             </aside>
           </>}
+          {roomToken && (microphoneEnabled || cameraEnabled) && <div className="meeting-livekit">
+            <LiveKitRoom
+            token={roomToken}
+            serverUrl={roomUrl}
+            connect={true}
+            video={cameraEnabled}
+            audio={microphoneEnabled}
+            onError={(error) => setMessage(error.message)}
+            onDisconnected={() => {
+              setMicrophoneEnabled(false);
+              setCameraEnabled(false);
+              setRoomToken("");
+            }}
+            ><MeetingMediaStage /></LiveKitRoom>
+          </div>}
           <section className="room-chat">
             <header>
               <span className="room-chat-language">Dịch tự động: {meetingSourceLanguage.toUpperCase()} ⇄ {meetingTargetLanguage.toUpperCase()}</span>
@@ -1221,7 +1329,7 @@ function App() {
               </span>
             </header>
             <div className="room-chat-feed" aria-live="polite" ref={roomChatFeedRef}>
-              {roomChat.length === 0
+              {roomChat.length === 0 && (!receiveCaptions || !room.realtimeEnabled || roomCaptions.length === 0)
                 ? <div className="room-chat-empty">
                   <span className="room-chat-empty-icon" aria-hidden="true">⌁</span>
                   <strong>Phòng họp đã sẵn sàng</strong>
@@ -1237,7 +1345,8 @@ function App() {
                     )}
                   </div>
                 </div>
-                : roomChat.map((item) => {
+                : <>
+                  {roomChat.map((item) => {
                   const isOwnMessage = item.senderId === user.id;
                   const sameLanguage = Boolean(item.sourceLanguage && item.targetLanguage) &&
                     item.sourceLanguage?.split("-")[0].toLowerCase() === item.targetLanguage?.split("-")[0].toLowerCase();
@@ -1291,14 +1400,31 @@ function App() {
                       >⧉</button>
                     </div>
                   </article>;
-                })}
+                  })}
+                  {receiveCaptions && room.realtimeEnabled && roomCaptions.map((caption) =>
+                    <article className="room-chat-message voice-caption" key={`caption-${caption.createdAt}-${caption.speakerId}-${caption.targetLanguage}`}>
+                      <div className="room-chat-message-meta">
+                        <strong>{caption.speakerId === user.id ? "Phụ đề giọng nói · Bạn" : `Phụ đề giọng nói · ${caption.speakerId.slice(0, 8)}`}</strong>
+                        <time dateTime={caption.createdAt}>{new Date(caption.createdAt).toLocaleTimeString("vi-VN", { hour: "2-digit", minute: "2-digit" })}</time>
+                      </div>
+                      <div className="room-chat-copy translated">
+                        <small>Bản dịch · {targetLanguages.find((language) => language.code === caption.targetLanguage)?.name || caption.targetLanguage.toUpperCase()}</small>
+                        <p>{caption.translatedText}</p>
+                      </div>
+                      <div className="room-chat-copy original">
+                        <small>Nguyên văn{caption.sourceLanguage ? ` · ${sourceLanguages.find((language) => language.code === caption.sourceLanguage)?.name || caption.sourceLanguage.toUpperCase()}` : ""}</small>
+                        <p>{caption.sourceText}</p>
+                      </div>
+                    </article>
+                  )}
+                </>}
             </div>
             <form className="room-chat-compose" onSubmit={(event) => { event.preventDefault(); void sendRoomChat(); }}>
               <div className="room-chat-composer">
                 <button
                   type="button"
                   className={`composer-icon-button${voiceInputEnabled ? " active" : ""}`}
-                  title="Nhập giọng nói. Âm thanh có thể được gửi tới nhà cung cấp nhận dạng của trình duyệt."
+                  title="Nói; khi nhận dạng xong câu và bạn ngừng nói, tin nhắn sẽ tự động được gửi và dịch."
                   aria-label={voiceInputEnabled ? "Tắt nhập giọng nói" : "Bật nhập giọng nói"}
                   aria-pressed={voiceInputEnabled}
                   onClick={toggleVoiceInput}
@@ -1317,7 +1443,7 @@ function App() {
                 required
               />
                 <div className="composer-footer">
-                  <span>Dịch sang {targetLanguages.find((language) => language.code === meetingTargetLanguage)?.name || meetingTargetLanguage.toUpperCase()}</span>
+                  <span>{voiceInputEnabled ? "Ngừng nói để tự gửi · " : "Dịch sang "}{targetLanguages.find((language) => language.code === meetingTargetLanguage)?.name || meetingTargetLanguage.toUpperCase()}</span>
                   <button
                     className="composer-send-button"
                     title={chatSending ? "Đang gửi" : "Gửi tin nhắn"}
@@ -1328,18 +1454,6 @@ function App() {
               </div>
             </form>
           </section>
-          {roomToken && (microphoneEnabled || cameraEnabled) && <LiveKitRoom
-            token={roomToken}
-            serverUrl={roomUrl}
-            connect={true}
-            video={cameraEnabled}
-            audio={microphoneEnabled}
-            onDisconnected={() => {
-              setMicrophoneEnabled(false);
-              setCameraEnabled(false);
-              setRoomToken("");
-            }}
-          ><VideoConference /></LiveKitRoom>}
         </section>}
       </main>
     </div>

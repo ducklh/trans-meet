@@ -9,7 +9,6 @@ import {
   type JobContext
 } from "@livekit/agents";
 import * as google from "@livekit/agents-plugin-google";
-import { Modality } from "@google/genai";
 import {
   RoomEvent,
   TrackSource,
@@ -28,7 +27,7 @@ const redis = new Redis(process.env.REDIS_URL || "redis://localhost:6379", {
   enableReadyCheck: false
 });
 const agentName = process.env.LIVEKIT_AGENT_NAME || "transmeet-captions";
-const realtimeModel = process.env.GEMINI_STT_MODEL || "gemini-2.5-flash-native-audio-preview-12-2025";
+const sttModel = process.env.GEMINI_STT_MODEL || "gemini-3.5-transcribe-live";
 
 function getMicrophonePublication(room: Room, identity: string): RemoteTrackPublication | undefined {
   const participant = room.remoteParticipants.get(identity);
@@ -111,12 +110,10 @@ async function startSpeakerSession(
   if (!publication) return null;
   publication.setSubscribed(true);
   const session = new AgentSession({
-    llm: new google.realtime.RealtimeModel({
+    stt: new google.beta.GeminiSTT({
       apiKey: process.env.GEMINI_API_KEY,
-      model: realtimeModel,
-      modalities: [Modality.TEXT],
-      inputAudioTranscription: {},
-      instructions: "Transcribe incoming speech. Do not speak or publish a reply."
+      model: sttModel,
+      language: null
     })
   });
   session.on(AgentSessionEventTypes.UserInputTranscribed, (event) => {
@@ -129,7 +126,11 @@ async function startSpeakerSession(
   });
   try {
     await session.start({
-      agent: voice.Agent.create({ instructions: "Transcribe only; do not generate a spoken response." }),
+      agent: voice.Agent.create({
+        instructions: "Transcribe only; do not generate a spoken response.",
+        llm: null,
+        tts: null
+      }),
       room,
       inputOptions: {
         participantIdentity: livekitIdentity,
