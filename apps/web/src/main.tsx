@@ -129,6 +129,7 @@ function App() {
   const [roomCode, setRoomCode] = useState("");
   const [roomInviteToken, setRoomInviteToken] = useState(() => new URLSearchParams(window.location.hash.slice(1)).get("invite") || "");
   const [roomPassword, setRoomPassword] = useState("");
+  const [roomCreating, setRoomCreating] = useState(false);
   const [room, setRoom] = useState<RoomInfo | null>(null);
   const [roomToken, setRoomToken] = useState("");
   const [roomUrl, setRoomUrl] = useState(LIVEKIT_FALLBACK);
@@ -179,6 +180,7 @@ function App() {
   const roomChatStatusRef = useRef(roomChatStatus);
   const sendRoomChatRef = useRef<(text?: string, clearDraft?: boolean) => Promise<void>>(async () => {});
   const csrfRefreshRef = useRef<Promise<string> | null>(null);
+  const roomCreationInFlightRef = useRef(false);
   const sessionRestoreStartedRef = useRef(false);
   const chatReconnectTimerRef = useRef<number | undefined>(undefined);
   roomChatStatusRef.current = roomChatStatus;
@@ -620,6 +622,9 @@ function App() {
   }
 
   async function createRoom() {
+    if (roomCreationInFlightRef.current) return;
+    roomCreationInFlightRef.current = true;
+    setRoomCreating(true);
     setMessage("");
     try {
       const created = await request<RoomInfo>("/rooms", {
@@ -632,6 +637,9 @@ function App() {
       await enterRoom(created.id);
     } catch (error) {
       setMessage(error instanceof Error ? error.message : "Không thể tạo phòng.");
+    } finally {
+      roomCreationInFlightRef.current = false;
+      setRoomCreating(false);
     }
   }
 
@@ -1169,7 +1177,7 @@ function App() {
           <div className="form-actions"><label className="check"><input type="checkbox" checked={saveHistory} onChange={(event) => setSaveHistory(event.target.checked)} /> Lưu lịch sử bản dịch</label><button className="button primary" disabled={!input.trim() || busy} onClick={() => void translate()}>{busy ? "Đang dịch…" : "Dịch văn bản"} <span>→</span></button></div>
         </section>}
         {page === "documents" && <section className="content-card narrow"><span className="section-kicker">TÀI LIỆU</span><h2>Dịch tệp riêng tư</h2><p>Hỗ trợ PDF có lớp văn bản và DOCX, tối đa 20 MiB. Kết quả được xuất thành DOCX; bố cục PDF không được giữ nguyên.</p><div className="drop-zone"><input type="file" accept=".pdf,.docx,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document" onChange={(event) => setDocumentFile(event.target.files?.[0] || null)} /><strong>{documentFile?.name || "Chọn một tệp PDF hoặc DOCX"}</strong><span>Chỉ tệp có văn bản; PDF scan/OCR chưa hỗ trợ</span></div><label className="inline-label">Dịch sang<select value={targetFileLanguage} onChange={(event) => setTargetFileLanguage(event.target.value)}>{targetLanguages.map((language) => <option key={language.code} value={language.code}>{language.name}</option>)}</select></label><button className="button primary" disabled={!documentFile || busy} onClick={() => void uploadDocument()}>{busy ? "Đang tải…" : "Tải lên và dịch"} <span>→</span></button>{documentJob && <div className="job-card"><strong>{documentStatusLabels[documentJob.status] || documentJob.status}</strong><span>{documentJob.progress}%</span>{documentJob.errorCode && <small>{documentErrorMessages[documentJob.errorCode] || "Không thể xử lý tệp này."}</small>}<div className="progress"><i style={{ width: `${documentJob.progress}%` }} /></div>{documentJob.status === "COMPLETED" && <button className="button secondary" onClick={() => void downloadDocument()}>Tải DOCX kết quả</button>}<button className="button danger" onClick={() => void deleteDocument()}>Xóa tài liệu</button></div>}</section>}
-        {page === "rooms" && <section className="content-card narrow"><span className="section-kicker">PHÒNG HỌP TRỰC TUYẾN</span><h2>Gặp gỡ không rào cản</h2><p>Tạo phòng riêng hoặc tham gia bằng mã/link mời. Host duyệt từng thành viên trước khi kết nối media.</p><label className="field">Tên phòng<input value={roomName} onChange={(event) => setRoomName(event.target.value)} /></label><label className="field">Mật khẩu phòng tùy chọn<input type="password" minLength={10} maxLength={128} value={roomCreatePassword} onChange={(event) => setRoomCreatePassword(event.target.value)} placeholder="Ít nhất 10 ký tự" /></label><button className="button primary full" onClick={() => void createRoom()}>Tạo phòng mới <span>→</span></button><div className="separator"><span>hoặc tham gia</span></div><label className="field">Mã phòng<input value={roomCode} onChange={(event) => setRoomCode(event.target.value)} placeholder="Nhập mã phòng" /></label><label className="field">Link mời hoặc mã lời mời<input value={roomInviteToken} onChange={(event) => setRoomInviteToken(event.target.value)} placeholder="Dán token hoặc mở link được chia sẻ" /></label><label className="field">Mật khẩu phòng (nếu có)<input type="password" value={roomPassword} onChange={(event) => setRoomPassword(event.target.value)} /></label><button className="button secondary full" disabled={!roomCode && !roomInviteToken} onClick={() => void joinRoom()}>Tham gia phòng</button></section>}
+        {page === "rooms" && <section className="content-card narrow"><span className="section-kicker">PHÒNG HỌP TRỰC TUYẾN</span><h2>Gặp gỡ không rào cản</h2><p>Tạo phòng riêng hoặc tham gia bằng mã/link mời. Host duyệt từng thành viên trước khi kết nối media.</p><label className="field">Tên phòng<input value={roomName} onChange={(event) => setRoomName(event.target.value)} /></label><label className="field">Mật khẩu phòng tùy chọn<input type="password" minLength={10} maxLength={128} value={roomCreatePassword} onChange={(event) => setRoomCreatePassword(event.target.value)} placeholder="Ít nhất 10 ký tự" /></label><button className="button primary full" disabled={roomCreating} onClick={() => void createRoom()}>{roomCreating ? "Đang tạo phòng…" : "Tạo phòng mới"} <span>→</span></button><div className="separator"><span>hoặc tham gia</span></div><label className="field">Mã phòng<input value={roomCode} onChange={(event) => setRoomCode(event.target.value)} placeholder="Nhập mã phòng" /></label><label className="field">Link mời hoặc mã lời mời<input value={roomInviteToken} onChange={(event) => setRoomInviteToken(event.target.value)} placeholder="Dán token hoặc mở link được chia sẻ" /></label><label className="field">Mật khẩu phòng (nếu có)<input type="password" value={roomPassword} onChange={(event) => setRoomPassword(event.target.value)} /></label><button className="button secondary full" disabled={!roomCode && !roomInviteToken} onClick={() => void joinRoom()}>Tham gia phòng</button></section>}
         {page === "history" && <section className="content-card narrow"><span className="section-kicker">BẢN DỊCH ĐÃ LƯU</span><h2>Lịch sử dịch</h2><p>Chỉ lưu các nội dung bạn đã chủ động chọn lưu khi dịch.</p>{historyLoading ? <p>Đang tải lịch sử…</p> : history.length === 0 ? <p>Chưa có bản dịch nào được lưu.</p> : history.map((record) => <article className="history-card" key={record.id}><header><span>{record.sourceLanguage || "Tự phát hiện"} → {record.targetLanguage} · {new Date(record.createdAt).toLocaleString("vi-VN")}</span><button className="text-button reject" onClick={() => void deleteTranslation(record.id)}>Xóa</button></header><p>{record.sourceText}</p><p>{record.translatedText}</p></article>)}</section>}
         {page === "settings" && <section className="content-card narrow"><span className="section-kicker">BẢO MẬT TÀI KHOẢN</span><h2>Phiên đăng nhập đang hoạt động</h2><p>Thu hồi các phiên bạn không nhận ra hoặc không còn sử dụng. Phiên hiện tại sẽ đăng xuất ngay nếu bạn thu hồi nó.</p><button className="button secondary" disabled={sessionsLoading} onClick={() => void loadSessions()}>Làm mới danh sách</button>{sessionsLoading ? <p>Đang tải phiên đăng nhập…</p> : sessions.length === 0 ? <p>Không có phiên đăng nhập đang hoạt động.</p> : sessions.map((session) => <div className="session-card" key={session.id}><div><strong>{session.isCurrent ? "Phiên hiện tại" : "Phiên đăng nhập khác"}</strong><span>Bắt đầu: {new Date(session.createdAt).toLocaleString("vi-VN")}</span><span>Hoạt động gần nhất: {new Date(session.lastSeenAt).toLocaleString("vi-VN")}</span><span>Hết hạn: {new Date(session.expiresAt).toLocaleString("vi-VN")}</span></div><button className="button danger" onClick={() => void revokeSession(session.id)}>Thu hồi</button></div>)}<div className="account-delete"><h3>Xóa tài khoản</h3><p>Xóa tài khoản, bản dịch đã lưu, tài liệu và phòng bạn tạo. Không thể hoàn tác.</p><label className="field">Mật khẩu hiện tại<input type="password" autoComplete="current-password" value={accountPassword} onChange={(event) => setAccountPassword(event.target.value)} /></label><button className="button danger" disabled={!accountPassword} onClick={() => void deleteAccount()}>Xóa tài khoản và dữ liệu</button></div></section>}
         {page === "meeting" && room && <section className="meeting-wrap">

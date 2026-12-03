@@ -881,7 +881,7 @@ app.delete<{ Params: { id: string } }>("/api/v1/documents/:id", async (request, 
 
 app.post<{ Body: { name?: string; password?: string; lobbyEnabled?: boolean } }>(
   "/api/v1/rooms",
-  { config: { rateLimit: { max: 5, timeWindow: "15 minutes" } } },
+  { config: { rateLimit: { max: 10, timeWindow: "15 minutes" } } },
   async (request, reply) => {
   const user = await requireVerifiedUser(request, reply);
   if (!user) return;
