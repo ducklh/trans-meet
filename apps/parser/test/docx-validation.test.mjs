@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import JSZip from "jszip";
-import { validateDocxArchive } from "../dist/docx-validation.js";
+import { validateDocxArchive, validateSpreadsheetArchive } from "../dist/docx-validation.js";
 
 test("accepts a small DOCX archive", async () => {
   const zip = new JSZip();
@@ -22,4 +22,12 @@ test("rejects archives with too many entries", async () => {
   for (let index = 0; index < 1001; index++) zip.file(`word/${index}.xml`, "x");
   const buffer = await zip.generateAsync({ type: "nodebuffer" });
   await assert.rejects(validateDocxArchive(buffer), /DOCX_ENTRY_LIMIT/);
+});
+
+test("validates spreadsheet zip archives and rejects non-xlsx input", async () => {
+  const zip = new JSZip();
+  zip.file("xl/workbook.xml", "<workbook/>");
+  const buffer = await zip.generateAsync({ type: "nodebuffer" });
+  await assert.doesNotReject(validateSpreadsheetArchive(buffer));
+  await assert.rejects(validateSpreadsheetArchive(Buffer.from("not an xlsx")), /INVALID_XLSX_ARCHIVE/);
 });

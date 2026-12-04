@@ -17,6 +17,8 @@ model User {
   sessions      Session[]
   rooms         Room[]      @relation("RoomHost")
   memberships   RoomMember[]
+  sentRoomChatMessages RoomChatMessage[] @relation("RoomChatSender")
+  roomChatTranslations RoomChatTranslation[]
   translations  TranslationRecord[]
   documentJobs  DocumentJob[]
   tokens        AuthToken[]
@@ -66,6 +68,7 @@ model Room {
   host           User         @relation("RoomHost", fields: [hostId], references: [id], onDelete: Cascade)
   members        RoomMember[]
   invites        RoomInvite[]
+  chatMessages   RoomChatMessage[]
 
   @@index([hostId, createdAt])
 }
@@ -97,6 +100,33 @@ model RoomInvite {
   expiresAt DateTime
   revokedAt DateTime?
   room      Room      @relation(fields: [roomId], references: [id], onDelete: Cascade)
+}
+
+model RoomChatMessage {
+  id             String                @id @default(uuid())
+  roomId         String
+  senderId       String?
+  sourceText     String
+  sourceLanguage String?
+  status         String                @default("PENDING")
+  createdAt      DateTime              @default(now())
+  room           Room                  @relation(fields: [roomId], references: [id], onDelete: Cascade)
+  sender         User?                 @relation("RoomChatSender", fields: [senderId], references: [id], onDelete: SetNull)
+  translations   RoomChatTranslation[]
+
+  @@index([roomId, createdAt])
+}
+
+model RoomChatTranslation {
+  id             String          @id @default(uuid())
+  messageId      String
+  recipientId    String
+  targetLanguage String
+  translatedText String
+  message        RoomChatMessage @relation(fields: [messageId], references: [id], onDelete: Cascade)
+  recipient      User            @relation(fields: [recipientId], references: [id], onDelete: Cascade)
+
+  @@unique([messageId, recipientId])
 }
 
 model TranslationRecord {

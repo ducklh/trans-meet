@@ -1,4 +1,4 @@
-import type { TranslationProvider } from "@trans-meet/translation-provider";
+import { translateWithProtections, type TranslationProvider } from "@trans-meet/translation-provider";
 
 export type RoomChatEvent = {
   type: "chat-message";
@@ -40,7 +40,7 @@ export async function translateRoomChatMessage(input: {
     const targetBaseLanguage = targetLanguage.split("-")[0].toLowerCase();
     const result = sourceBaseLanguage && sourceBaseLanguage === targetBaseLanguage
       ? { translatedText: input.text, detectedSourceLanguage: input.sourceLanguage }
-      : await provider.translate({
+      : await translateWithProtections(provider, {
           text: input.text,
           sourceLanguage: input.sourceLanguage,
           targetLanguage

@@ -4,12 +4,14 @@ import {
   getTranslationProvider,
   GoogleCloudTranslationProvider,
   MockTranslationProvider,
-  ProviderError
+  ProviderError,
+  translateWithProtections
 } from "../dist/index.js";
 
 const originalEnvironment = {
   nodeEnv: process.env.NODE_ENV,
   provider: process.env.TRANSLATION_PROVIDER,
+  glossary: process.env.TRANSLATION_GLOSSARY,
   googleKey: process.env.GOOGLE_TRANSLATE_API_KEY,
   geminiKey: process.env.GEMINI_API_KEY
 };
@@ -19,6 +21,8 @@ function restoreEnvironment() {
   else process.env.NODE_ENV = originalEnvironment.nodeEnv;
   if (originalEnvironment.provider === undefined) delete process.env.TRANSLATION_PROVIDER;
   else process.env.TRANSLATION_PROVIDER = originalEnvironment.provider;
+  if (originalEnvironment.glossary === undefined) delete process.env.TRANSLATION_GLOSSARY;
+  else process.env.TRANSLATION_GLOSSARY = originalEnvironment.glossary;
   if (originalEnvironment.googleKey === undefined) delete process.env.GOOGLE_TRANSLATE_API_KEY;
   else process.env.GOOGLE_TRANSLATE_API_KEY = originalEnvironment.googleKey;
   if (originalEnvironment.geminiKey === undefined) delete process.env.GEMINI_API_KEY;
@@ -112,6 +116,51 @@ test("unsupported language requests are rejected before reaching providers", asy
   process.env.GOOGLE_TRANSLATE_API_KEY = "test-key";
   const provider = new GoogleCloudTranslationProvider(async () => {
     assert.fail("fetch must not run for invalid language input");
+  });
+
+  test("protected translation masks personal data and applies the configured glossary locally", async () => {
+    const sourceText = "Email alice@example.com; phone +84 912 345 678; name: Alice Nguyen; ID number: VN12345678; phone: 1234567; address: 123 Main Street; deploy trans-meet; code ERR-12345678";
+    process.env.TRANSLATION_GLOSSARY = JSON.stringify([
+      { source: "trans-meet", targetLanguage: "vi", translation: "Trans Meet" },
+      { source: "ERR-12345678", targetLanguage: "vi", translation: "Mã lỗi cố định" }
+    ]);
+    let sentText = "";
+    const provider = {
+      getCapabilities: () => ({}),
+      translate: async ({ text }) => {
+        sentText = text;
+        return { translatedText: text, provider: "test", model: "fixture" };
+      }
+    };
+
+    const result = await translateWithProtections(provider, {
+      text: sourceText,
+      targetLanguage: "vi"
+    });
+
+    assert.doesNotMatch(sentText, /alice@example\.com|912 345 678|Alice Nguyen|VN12345678|1234567|123 Main Street/);
+    assert.doesNotMatch(sentText, /ERR-12345678/);
+    assert.match(sentText, /\[TERM_1\]/);
+    assert.match(sentText, /\[TERM_2\]/);
+    assert.match(sentText, /\[MASK_3\]/);
+    assert.match(sentText, /\[MASK_4\]/);
+    assert.match(sentText, /\[MASK_5\]/);
+    assert.match(sentText, /\[MASK_6\]/);
+    assert.equal(
+      result.translatedText,
+      sourceText.replace("trans-meet", "Trans Meet").replace("ERR-12345678", "Mã lỗi cố định")
+    );
+  });
+
+  test("protected translation fails closed if a provider drops a placeholder", async () => {
+    const provider = {
+      getCapabilities: () => ({}),
+      translate: async () => ({ translatedText: "email", provider: "test", model: "fixture" })
+    };
+    await assert.rejects(
+      translateWithProtections(provider, { text: "alice@example.com", targetLanguage: "vi" }),
+      (error) => error instanceof ProviderError && error.code === "PROVIDER_UNAVAILABLE"
+    );
   });
 
   await assert.rejects(

@@ -1,11 +1,31 @@
 import Fastify from "fastify";
 import pdfParse from "pdf-parse";
 import mammoth from "mammoth";
-import { validateDocxArchive } from "./docx-validation.js";
+import { validateDocxArchive, validateSpreadsheetArchive } from "./docx-validation.js";
 
 const app = Fastify({ bodyLimit: 28 * 1024 * 1024, logger: false });
 
 app.get("/health", async () => ({ status: "ok" }));
+
+app.post<{ Body: { data?: string } }>("/validate-xlsx", async (request, reply) => {
+  const encoded = request.body?.data;
+  if (typeof encoded !== "string") {
+    return reply.code(400).send({ error: "Invalid spreadsheet." });
+  }
+  const buffer = Buffer.from(encoded, "base64");
+  if (!buffer.length || buffer.length > 20 * 1024 * 1024) {
+    return reply.code(413).send({ error: "Spreadsheet size is invalid." });
+  }
+  try {
+    await validateSpreadsheetArchive(buffer);
+    return { valid: true };
+  } catch (error) {
+    const limitExceeded = error instanceof Error && error.message.endsWith("_LIMIT");
+    return reply.code(limitExceeded ? 413 : 400).send({
+      error: limitExceeded ? "Spreadsheet archive limits exceeded." : "Spreadsheet could not be safely validated."
+    });
+  }
+});
 
 app.post<{ Body: { data?: string; mimeType?: string } }>("/extract", async (request, reply) => {
   const encoded = request.body?.data;

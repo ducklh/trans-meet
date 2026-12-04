@@ -10,7 +10,8 @@ import {
 import { createHash, randomUUID } from "node:crypto";
 import { Socket } from "node:net";
 import { Document, Packer, Paragraph, TextRun } from "docx";
-import { getTranslationProvider, ProviderError } from "@trans-meet/translation-provider";
+import { getTranslationProvider, ProviderError, translateWithProtections } from "@trans-meet/translation-provider";
+import { translateSpreadsheet } from "./spreadsheet-translation.js";
 
 const prisma = new PrismaClient();
 const connection = new Redis(process.env.REDIS_URL || "redis://localhost:6379", {
@@ -28,6 +29,7 @@ const storage = new S3Client({
   }
 });
 const bucket = process.env.MINIO_BUCKET || "trans-meet";
+const spreadsheetMimeType = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
 
 async function scanWithClamAv(buffer: Buffer): Promise<void> {
   const socket = new Socket();
@@ -76,7 +78,7 @@ async function scanWithClamAv(buffer: Buffer): Promise<void> {
 }
 
 async function translate(text: string, targetLanguage: string, sourceLanguage?: string): Promise<string> {
-  const result = await getTranslationProvider().translate({
+  const result = await translateWithProtections(getTranslationProvider(), {
     text,
     sourceLanguage,
     targetLanguage
@@ -119,6 +121,18 @@ async function extractText(buffer: Buffer, mimeType: string): Promise<string> {
   return result.text;
 }
 
+async function validateSpreadsheet(buffer: Buffer): Promise<void> {
+  const response = await fetch(`${process.env.PARSER_URL || "http://document-parser:4100"}/validate-xlsx`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ data: buffer.toString("base64") }),
+    signal: AbortSignal.timeout(30_000)
+  });
+  if (!response.ok) {
+    throw new Error(response.status === 413 ? "DOCUMENT_TRANSLATION_LIMIT" : "DOCUMENT_PARSE_FAILED");
+  }
+}
+
 async function transitionDocument(
   jobId: string,
   from: string,
@@ -151,38 +165,60 @@ async function processDocument(job: Job<{ jobId: string }>): Promise<void> {
     await scanWithClamAv(buffer);
 
     if (!(await transitionDocument(record.id, "SCANNING", "EXTRACTING", 20))) return;
-    const text = await extractText(buffer, record.mimeType);
-    const blocks = splitBlocks(text);
-    if (!blocks.length) throw new Error("NO_TEXT");
-    if (blocks.length > 100) throw new Error("DOCUMENT_TRANSLATION_LIMIT");
-    const translated: string[] = [];
-    if (!(await transitionDocument(record.id, "EXTRACTING", "TRANSLATING", 25))) return;
-    for (let i = 0; i < blocks.length; i++) {
-      const result = await translate(blocks[i]!, record.targetLanguage, record.sourceLanguage || undefined);
-      translated.push(result);
-      const progress = await prisma.documentJob.updateMany({
-        where: { id: record.id, deletedAt: null, status: "TRANSLATING" },
-        data: { progress: Math.min(90, 25 + Math.round(((i + 1) / blocks.length) * 65)) }
-      });
-      if (!progress.count) return;
+    let output: Buffer;
+    let outputMimeType: string;
+    let outputExtension: string;
+    if (record.mimeType === spreadsheetMimeType) {
+      await validateSpreadsheet(buffer);
+      if (!(await transitionDocument(record.id, "EXTRACTING", "TRANSLATING", 25))) return;
+      output = await translateSpreadsheet(
+        buffer,
+        (text) => translate(text, record.targetLanguage, record.sourceLanguage || undefined),
+        async (completed, total) => {
+          const progress = await prisma.documentJob.updateMany({
+            where: { id: record.id, deletedAt: null, status: "TRANSLATING" },
+            data: { progress: Math.min(90, 25 + Math.round((completed / total) * 65)) }
+          });
+          if (!progress.count) throw new Error("DOCUMENT_CANCELLED");
+        }
+      );
+      outputMimeType = spreadsheetMimeType;
+      outputExtension = "xlsx";
+    } else {
+      const text = await extractText(buffer, record.mimeType);
+      const blocks = splitBlocks(text);
+      if (!blocks.length) throw new Error("NO_TEXT");
+      if (blocks.length > 100) throw new Error("DOCUMENT_TRANSLATION_LIMIT");
+      const translated: string[] = [];
+      if (!(await transitionDocument(record.id, "EXTRACTING", "TRANSLATING", 25))) return;
+      for (let i = 0; i < blocks.length; i++) {
+        const result = await translate(blocks[i]!, record.targetLanguage, record.sourceLanguage || undefined);
+        translated.push(result);
+        const progress = await prisma.documentJob.updateMany({
+          where: { id: record.id, deletedAt: null, status: "TRANSLATING" },
+          data: { progress: Math.min(90, 25 + Math.round(((i + 1) / blocks.length) * 65)) }
+        });
+        if (!progress.count) return;
+      }
+      if (translated.length !== blocks.length) throw new Error("INCOMPLETE_TRANSLATION");
+      const children = translated.flatMap((block) =>
+        block.split(/\n{2,}/).map((paragraph) => new Paragraph({ children: [new TextRun(paragraph)] }))
+      );
+      output = await Packer.toBuffer(new Document({ sections: [{ children }] }));
+      outputMimeType = "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
+      outputExtension = "docx";
     }
-    if (translated.length !== blocks.length) throw new Error("INCOMPLETE_TRANSLATION");
     const stillActive = await prisma.documentJob.findFirst({
       where: { id: record.id, deletedAt: null, status: "TRANSLATING" }
     });
     if (!stillActive) return;
-    const children = translated.flatMap((block) =>
-      block.split(/\n{2,}/).map((paragraph) => new Paragraph({ children: [new TextRun(paragraph)] }))
-    );
-    const document = new Document({ sections: [{ children }] });
-    const output = await Packer.toBuffer(document);
-    const resultKey = `private/${record.userId}/${record.id}/result-${randomUUID()}.docx`;
+    const resultKey = `private/${record.userId}/${record.id}/result-${randomUUID()}.${outputExtension}`;
     await storage.send(new PutObjectCommand({
       Bucket: bucket,
       Key: resultKey,
       Body: output,
       ContentLength: output.length,
-      ContentType: "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+      ContentType: outputMimeType
     }));
     const completed = await prisma.documentJob.updateMany({
       where: { id: record.id, deletedAt: null, status: "TRANSLATING" },

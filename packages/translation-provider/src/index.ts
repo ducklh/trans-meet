@@ -213,3 +213,5 @@ export function getTranslationProvider(): TranslationProvider {
   }
   throw new ProviderError("PROVIDER_UNAVAILABLE", "Configured translation provider is unsupported.");
 }
+
+export { translateWithProtections } from "./protected-translation.js";

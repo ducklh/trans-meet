@@ -16,6 +16,7 @@
     "@trans-meet/translation-provider": "0.1.0",
     "bullmq": "^5.58.5",
     "docx": "^9.5.1",
+    "exceljs": "^4.4.0",
     "ioredis": "^5.8.1",
     "mammoth": "^1.10.0",
     "pdf-parse": "^1.1.1",

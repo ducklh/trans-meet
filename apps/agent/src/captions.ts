@@ -1,4 +1,4 @@
-import type { TranslationProvider } from "@trans-meet/translation-provider";
+import { translateWithProtections, type TranslationProvider } from "@trans-meet/translation-provider";
 
 export interface CaptionEvent {
   type: "caption";
@@ -21,7 +21,7 @@ export async function translateCaption(
 ): Promise<CaptionEvent[]> {
   const targets = [...new Set(input.targetLanguages)];
   return Promise.all(targets.map(async (targetLanguage) => {
-    const result = await provider.translate({
+    const result = await translateWithProtections(provider, {
       text: input.text,
       sourceLanguage: input.sourceLanguage,
       targetLanguage

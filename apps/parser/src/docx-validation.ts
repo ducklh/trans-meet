@@ -61,3 +61,10 @@ export async function validateDocxArchive(buffer: Buffer): Promise<void> {
     if (zip.isOpen) zip.close();
   }
 }
+
+export async function validateSpreadsheetArchive(buffer: Buffer): Promise<void> {
+  if (buffer.subarray(0, 2).toString() !== "PK") {
+    throw new Error("INVALID_XLSX_ARCHIVE");
+  }
+  await validateDocxArchive(buffer);
+}

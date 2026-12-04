@@ -23,7 +23,7 @@ import { Queue } from "bullmq";
 import { Redis } from "ioredis";
 import nodemailer from "nodemailer";
 import { MAX_TRANSLATION_CHARS, supportedSourceLanguages } from "@trans-meet/shared";
-import { getTranslationProvider, ProviderError } from "@trans-meet/translation-provider";
+import { getTranslationProvider, ProviderError, translateWithProtections } from "@trans-meet/translation-provider";
 import { getRoomChatTranslationPlan, translateRoomChatMessage } from "./room-chat.js";
 
 const MAX_ROOM_CHAT_CHARS = 2000;
@@ -684,7 +684,7 @@ app.post<{
     return fail(reply, 400, "INVALID_INPUT", `Text is required and must be at most ${MAX_TRANSLATION_CHARS} characters; target language is required.`);
   }
   try {
-    const result = await getTranslationProvider().translate({
+    const result = await translateWithProtections(getTranslationProvider(), {
       text,
       sourceLanguage: sourceLanguage && sourceLanguage !== "auto" ? sourceLanguage : undefined,
       targetLanguage
@@ -750,13 +750,15 @@ app.post<{ Body: { filename?: string; targetLanguage?: string; sourceLanguage?: 
     (sourceLanguage !== undefined &&
       (typeof sourceLanguage !== "string" ||
         (sourceLanguage !== "auto" && !supportedLanguageCodes.has(sourceLanguage)))) ||
-    !/\.(docx|pdf)$/i.test(filename)
+    !/\.(docx|pdf|xlsx)$/i.test(filename)
   ) {
-    return fail(reply, 400, "INVALID_INPUT", "Upload a PDF or DOCX file and choose a target language.");
+    return fail(reply, 400, "INVALID_INPUT", "Upload a PDF, DOCX, or XLSX file and choose a target language.");
   }
   const mimeType = /\.pdf$/i.test(filename)
     ? "application/pdf"
-    : "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
+    : /\.xlsx$/i.test(filename)
+      ? "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+      : "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
   const id = randomUUID();
   const incomingKey = `incoming/${user.id}/${id}`;
   const job = await prisma.documentJob.create({
@@ -857,7 +859,10 @@ app.get<{ Params: { id: string } }>("/api/v1/documents/:id/result", async (reque
     downloadUrl: await getSignedUrl(s3Public, new GetObjectCommand({
       Bucket: bucket,
       Key: job.resultKey,
-      ResponseContentDisposition: `attachment; filename="translated-${job.id}.docx"`
+      ResponseContentDisposition: `attachment; filename="translated-${job.id}.${job.mimeType === "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" ? "xlsx" : "docx"}"`,
+      ResponseContentType: job.mimeType === "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+        ? job.mimeType
+        : "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
     }), { expiresIn: 120 }),
     expiresIn: 120
   };
@@ -1314,6 +1319,17 @@ app.post<{
       ? sourceLanguage
       : member.sourceLanguage || undefined;
     const translationPlan = getRoomChatTranslationPlan(member, recipients);
+    const createdAt = new Date();
+    await prisma.roomChatMessage.create({
+      data: {
+        id: messageId,
+        roomId,
+        senderId: user.id,
+        sourceText: text.trim(),
+        sourceLanguage: effectiveSourceLanguage,
+        createdAt
+      }
+    });
     try {
       const translations = await translateRoomChatMessage({
         messageId,
@@ -1339,26 +1355,64 @@ app.post<{
         select: { userId: true, sourceLanguage: true, targetLanguage: true }
       });
       if (!currentMembers.some((current) => current.userId === user.id)) {
+        await prisma.roomChatMessage.updateMany({
+          where: { id: messageId, status: "PENDING" },
+          data: { status: "FAILED" }
+        });
         return fail(reply, 403, "FORBIDDEN", "You are no longer an active room member.");
       }
       const currentMembersById = new Map(currentMembers.map((current) => [current.userId, current]));
+      const persistedTranslations: Array<{
+        messageId: string;
+        recipientId: string;
+        targetLanguage: string;
+        translatedText: string;
+      }> = [];
+      const eventsToPublish: string[] = [];
       for (const { recipientId, targetLanguage } of translationPlan.recipientTargets) {
         const currentRecipient = currentMembersById.get(recipientId);
         const currentTargetLanguage = currentRecipient?.sourceLanguage || currentRecipient?.targetLanguage;
         const translation = translationsByLanguage.get(targetLanguage);
         if (!currentRecipient || currentTargetLanguage !== targetLanguage || !translation) continue;
-        await redis.publish(`room:${roomId}:events`, JSON.stringify({ ...translation, recipientId }));
+        persistedTranslations.push({
+          messageId,
+          recipientId,
+          targetLanguage,
+          translatedText: translation.translatedText
+        });
+        eventsToPublish.push(JSON.stringify({ ...translation, recipientId, createdAt: createdAt.toISOString() }));
       }
       const senderTranslation = translationsByLanguage.get(translationPlan.senderTargetLanguage);
       if (!senderTranslation) throw new Error("Sender translation is missing.");
+      persistedTranslations.push({
+        messageId,
+        recipientId: user.id,
+        targetLanguage: senderTranslation.targetLanguage,
+        translatedText: senderTranslation.translatedText
+      });
+      await prisma.$transaction([
+        prisma.roomChatTranslation.createMany({ data: persistedTranslations }),
+        prisma.roomChatMessage.update({
+          where: { id: messageId },
+          data: {
+            status: "COMPLETED",
+            sourceLanguage: senderTranslation.sourceLanguage || effectiveSourceLanguage
+          }
+        })
+      ]);
+      await Promise.all(eventsToPublish.map((event) => redis.publish(`room:${roomId}:events`, event)));
       return reply.code(202).send({
         messageId,
-        sourceLanguage: effectiveSourceLanguage,
+        sourceLanguage: senderTranslation.sourceLanguage || effectiveSourceLanguage,
         targetLanguage: senderTranslation.targetLanguage,
         translatedText: senderTranslation.translatedText,
-        createdAt: new Date().toISOString()
+        createdAt: createdAt.toISOString()
       });
     } catch (error) {
+      await prisma.roomChatMessage.updateMany({
+        where: { id: messageId, status: "PENDING" },
+        data: { status: "FAILED" }
+      });
       if (error instanceof ProviderError) {
         return fail(reply, error.code === "PROVIDER_NOT_CONFIGURED" ? 503 : 502, error.code, error.message);
       }
@@ -1366,6 +1420,59 @@ app.post<{
     }
   }
 );
+
+app.get<{ Params: { id: string }; Querystring: { before?: string } }>("/api/v1/rooms/:id/chat", async (request, reply) => {
+  const user = await requireVerifiedUser(request, reply);
+  if (!user) return;
+  const member = await prisma.roomMember.findFirst({
+    where: {
+      roomId: request.params.id,
+      userId: user.id,
+      status: "approved",
+      leftAt: null,
+      room: { closedAt: null, expiresAt: { gt: new Date() } }
+    }
+  });
+  if (!member) return fail(reply, 403, "FORBIDDEN", "You are not an active room member.");
+  const before = request.query.before;
+  if (before !== undefined && (
+    typeof before !== "string" ||
+    !await prisma.roomChatMessage.findFirst({ where: { id: before, roomId: member.roomId }, select: { id: true } })
+  )) {
+    return fail(reply, 400, "INVALID_INPUT", "Chat history cursor is invalid.");
+  }
+  const messages = await prisma.roomChatMessage.findMany({
+    where: { roomId: member.roomId },
+    include: { translations: { where: { recipientId: user.id } } },
+    orderBy: { createdAt: "desc" },
+    ...(before ? { cursor: { id: before }, skip: 1 } : {}),
+    take: 101
+  });
+  const hasMore = messages.length > 100;
+  const page = messages.slice(0, 100);
+  return {
+    hasMore,
+    messages: page.reverse().map((chatMessage) => {
+      const translation = chatMessage.translations[0];
+      return {
+        messageId: chatMessage.id,
+        senderId: chatMessage.senderId || "",
+        sourceText: chatMessage.sourceText,
+        sourceLanguage: chatMessage.sourceLanguage || undefined,
+        targetLanguage: translation?.targetLanguage,
+        translatedText: translation?.translatedText,
+        translationStatus: chatMessage.status === "PENDING"
+          ? "pending"
+          : chatMessage.status === "FAILED"
+            ? "failed"
+            : translation
+              ? "complete"
+              : "unavailable",
+        createdAt: chatMessage.createdAt.toISOString()
+      };
+    })
+  };
+});
 
 app.post<{ Params: { id: string } }>("/api/v1/rooms/:id/livekit-token", async (request, reply) => {
   const user = await requireUser(request, reply);
