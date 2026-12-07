@@ -493,14 +493,33 @@ public class RoomApplicationService {
             throw invalid("Message is required and must be at most 2000 characters.");
         }
         RoomMemberEntity sender = activeMember(id, user.id);
+        return createChatMessage(id, sender, body.text(), body.sourceLanguage(), null);
+    }
+
+    @Transactional
+    public org.springframework.http.ResponseEntity<Map<String, Object>> sendSpeechChat(
+            String id, String senderId, String text, String utteranceId) {
+        if (text == null || text.isBlank() || text.length() > 2000) {
+            throw invalid("Message is required and must be at most 2000 characters.");
+        }
+        RoomMemberEntity sender = activeMember(id, senderId);
+        return createChatMessage(id, sender, text, sender.sourceLanguage, utteranceId);
+    }
+
+    private org.springframework.http.ResponseEntity<Map<String, Object>> createChatMessage(
+            String id, RoomMemberEntity sender, String rawText, String requestedSourceLanguage, String utteranceId) {
         RoomEntity room = activeRoom(id);
-        String text = body.text().trim();
-        String sourceLanguage = body.sourceLanguage() == null || body.sourceLanguage().equals("auto")
-                ? sender.sourceLanguage : body.sourceLanguage();
+        if (utteranceId != null && (!room.realtimeEnabled || !sender.sttConsent)) {
+            throw new ApiException(HttpStatus.FORBIDDEN, "FORBIDDEN",
+                    "Speech recognition is not enabled for this member.");
+        }
+        String text = rawText.trim();
+        String sourceLanguage = requestedSourceLanguage == null || requestedSourceLanguage.equals("auto")
+                ? sender.sourceLanguage : requestedSourceLanguage;
         List<RoomMemberEntity> active = members.findByRoomIdAndStatusAndLeftAtIsNull(id, "approved");
         Map<String, String> recipientTargets = new LinkedHashMap<>();
         for (RoomMemberEntity recipient : active) {
-            if (!recipient.userId.equals(user.id)) {
+            if (!recipient.userId.equals(sender.userId)) {
                 recipientTargets.put(recipient.userId,
                         recipient.sourceLanguage == null ? recipient.targetLanguage : recipient.sourceLanguage);
             }
@@ -524,7 +543,7 @@ public class RoomApplicationService {
         RoomChatMessageEntity message = new RoomChatMessageEntity();
         message.id = UUID.randomUUID().toString();
         message.roomId = id;
-        message.senderId = user.id;
+        message.senderId = sender.userId;
         message.sourceText = text;
         message.sourceLanguage = sourceLanguage;
         message.status = "PENDING";
@@ -534,15 +553,19 @@ public class RoomApplicationService {
             for (Map.Entry<String, String> recipient : recipientTargets.entrySet()) {
                 TranslationResult translated = translatedByLanguage.get(recipient.getValue());
                 persistChatTranslation(message.id, recipient.getKey(), recipient.getValue(), translated.translatedText());
-                operations.publish(id, "events", chatEvent(message, user.id, recipient.getKey(), recipient.getValue(),
-                        translated, createdAt));
+                operations.publish(id, "events", chatEvent(message, sender.userId, recipient.getKey(), recipient.getValue(),
+                        translated, createdAt, utteranceId));
             }
             TranslationResult senderTranslation = translatedByLanguage.get(sender.targetLanguage);
-            persistChatTranslation(message.id, user.id, sender.targetLanguage, senderTranslation.translatedText());
+            persistChatTranslation(message.id, sender.userId, sender.targetLanguage, senderTranslation.translatedText());
             message.sourceLanguage = senderTranslation.detectedSourceLanguage() == null
                     ? sourceLanguage : senderTranslation.detectedSourceLanguage();
             message.status = "COMPLETED";
             messages.save(message);
+            if (utteranceId != null) {
+                operations.publish(id, "events", chatEvent(message, sender.userId, sender.userId,
+                        sender.targetLanguage, senderTranslation, createdAt, utteranceId));
+            }
             Map<String, Object> response = new LinkedHashMap<>();
             response.put("messageId", message.id);
             if (message.sourceLanguage != null) response.put("sourceLanguage", message.sourceLanguage);
@@ -686,7 +709,7 @@ public class RoomApplicationService {
 
     private Map<String, Object> chatEvent(
             RoomChatMessageEntity message, String senderId, String recipientId, String targetLanguage,
-            TranslationResult translation, LocalDateTime createdAt) {
+            TranslationResult translation, LocalDateTime createdAt, String utteranceId) {
         Map<String, Object> event = new LinkedHashMap<>();
         event.put("type", "chat-message");
         event.put("messageId", message.id);
@@ -698,6 +721,7 @@ public class RoomApplicationService {
         event.put("targetLanguage", targetLanguage);
         event.put("translatedText", translation.translatedText());
         event.put("createdAt", iso(createdAt));
+        if (utteranceId != null) event.put("utteranceId", utteranceId);
         return event;
     }
 

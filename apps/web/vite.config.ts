@@ -12,5 +12,26 @@ export default defineConfig({
       }
     }
   },
-  build: { outDir: "dist" }
+  build: {
+    outDir: "dist",
+    chunkSizeWarningLimit: 700,
+    rollupOptions: {
+      output: {
+        manualChunks(id) {
+          if (id.includes("node_modules/@livekit/components-react")) {
+            return "livekit-components";
+          }
+          if (id.includes("node_modules/livekit-client")) {
+            return "livekit-client";
+          }
+          if (id.includes("node_modules/@livekit")) {
+            return "livekit";
+          }
+          if (id.includes("node_modules/react") || id.includes("node_modules/react-dom")) {
+            return "react";
+          }
+        }
+      }
+    }
+  }
 });

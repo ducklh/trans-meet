@@ -1,3 +1,4 @@
+# syntax=docker/dockerfile:1
 FROM node:24.11.1-bookworm-slim AS build
 WORKDIR /app
 RUN apt-get update && apt-get install -y --no-install-recommends openssl && rm -rf /var/lib/apt/lists/*
@@ -9,7 +10,7 @@ COPY apps/agent/tsconfig.json ./apps/agent/tsconfig.json
 COPY apps/agent/src ./apps/agent/src
 COPY apps/parser/package.json ./apps/parser/package.json
 COPY apps/web/package.json ./apps/web/package.json
-RUN NODE_OPTIONS=--max-old-space-size=768 npm ci --no-audit --no-fund --maxsockets=1
+RUN --mount=type=cache,target=/root/.npm npm ci --no-audit --no-fund --maxsockets=1
 RUN npm run build --workspace @trans-meet/shared
 RUN npm run build --workspace @trans-meet/translation-provider
 RUN npm run build --workspace @trans-meet/agent

@@ -35,6 +35,8 @@ public final class ApiDtos {
 
     public static record ChatSendRequest(String text, String sourceLanguage) {}
 
+    public static record AgentSpeechChatRequest(String livekitIdentity, String utteranceId, String text) {}
+
     public static record CreateDocumentRequest(String filename, String targetLanguage, String sourceLanguage) {}
 
     public static record TranslateRequest(String text, String sourceLanguage, String targetLanguage, Boolean saveHistory) {}
@@ -43,7 +45,6 @@ public final class ApiDtos {
             String livekitIdentity,
             String userId,
             boolean sttConsent,
-            boolean receiveCaptions,
             String sourceLanguage,
             String targetLanguage) {}
 

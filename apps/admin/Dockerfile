@@ -1,3 +1,4 @@
+# syntax=docker/dockerfile:1
 FROM node:24.11.1-alpine AS build
 WORKDIR /app
 COPY package.json package-lock.json tsconfig.base.json ./
@@ -9,7 +10,7 @@ COPY apps/web/package.json ./apps/web/package.json
 COPY apps/admin/package.json ./apps/admin/package.json
 COPY apps/admin/tsconfig.json apps/admin/vite.config.ts apps/admin/index.html ./apps/admin/
 COPY apps/admin/src ./apps/admin/src
-RUN NODE_OPTIONS=--max-old-space-size=768 npm ci --no-audit --no-fund --maxsockets=1
+RUN --mount=type=cache,target=/root/.npm npm ci --no-audit --no-fund --maxsockets=1
 RUN npm run build --workspace @trans-meet/admin
 
 FROM nginx:1.27-alpine

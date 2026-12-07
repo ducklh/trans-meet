@@ -1,3 +1,4 @@
+# syntax=docker/dockerfile:1
 FROM node:24.11.1-bookworm-slim AS build
 WORKDIR /app
 COPY package.json package-lock.json ./
@@ -8,7 +9,7 @@ COPY apps/web/package.json ./apps/web/package.json
 COPY apps/parser/package.json ./apps/parser/package.json
 COPY apps/parser/tsconfig.json ./apps/parser/tsconfig.json
 COPY apps/parser/src ./apps/parser/src
-RUN NODE_OPTIONS=--max-old-space-size=768 npm ci --no-audit --no-fund --maxsockets=1
+RUN --mount=type=cache,target=/root/.npm npm ci --no-audit --no-fund --maxsockets=1
 RUN npm run build --workspace @trans-meet/document-parser
 
 FROM node:24.11.1-bookworm-slim

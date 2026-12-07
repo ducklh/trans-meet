@@ -9,6 +9,7 @@ services:
       api:
         condition: service_healthy
     networks:
+      default: {}
       admin_proxy_internal:
         ipv4_address: 172.29.250.3
     restart: unless-stopped
@@ -23,6 +24,7 @@ services:
       api:
         condition: service_healthy
     networks:
+      default: {}
       admin_proxy_internal:
         ipv4_address: 172.29.250.4
     restart: unless-stopped
@@ -180,10 +182,19 @@ services:
   livekit:
     image: livekit/livekit-server:v1.13.11
     command: ["--dev", "--bind", "0.0.0.0", "--keys", "devkey: secret"]
+    environment:
+      LIVEKIT_CONFIG: |
+        port: 7880
+        log_level: info
+        rtc:
+          tcp_port: 7881
+          udp_port: "7882-7883"
+          node_ip: ${LIVEKIT_NODE_IP:-127.0.0.1}
+          use_external_ip: false
     ports:
       - "7880:7880"
       - "7881:7881"
-      - "7882:7882/udp"
+      - "7882-7883:7882-7883/udp"
     restart: unless-stopped
 
 volumes:

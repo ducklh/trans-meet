@@ -78,6 +78,15 @@ class BrowserSecurityFilter extends OncePerRequestFilter {
             chain.doFilter(request, response);
             return;
         }
+        String internalToken = properties.internalToken();
+        String suppliedInternalToken = request.getHeader("X-Internal-Token");
+        if (request.getRequestURI().startsWith("/api/v1/internal/agent/")
+                && internalToken != null && !internalToken.isBlank()
+                && suppliedInternalToken != null
+                && AuthService.secureEqual(internalToken, suppliedInternalToken)) {
+            chain.doFilter(request, response);
+            return;
+        }
         String origin = request.getHeader("Origin");
         String referer = request.getHeader("Referer");
         boolean originAllowed = isAllowedOrigin(origin, referer, request.getHeader("Sec-Fetch-Site"));

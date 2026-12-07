@@ -16,8 +16,12 @@ import {
   type Room
 } from "@livekit/rtc-node";
 import { Redis } from "ioredis";
-import { getTranslationProvider, ProviderError } from "@trans-meet/translation-provider";
-import { translateCaption } from "./captions.js";
+import {
+  createSpeechSilenceDebouncer,
+  createSpeechTranscriptBuffer,
+  type SpeechTranslationEvent,
+  type SpeechTranscriptEvent
+} from "./speech-chat.js";
 import { fileURLToPath } from "node:url";
 
 const redis = new Redis(process.env.REDIS_URL || "redis://localhost:6379", {
@@ -33,7 +37,6 @@ type AgentMemberState = {
   livekitIdentity: string;
   userId: string;
   sttConsent: boolean;
-  receiveCaptions: boolean;
   sourceLanguage: string | null;
   targetLanguage: string;
 };
@@ -59,49 +62,104 @@ function getMicrophonePublication(room: Room, identity: string): RemoteTrackPubl
     .find((track) => track.source === TrackSource.SOURCE_MICROPHONE);
 }
 
-async function publishCaptionError(roomId: string, code: string): Promise<void> {
+async function publishSpeechError(
+  roomId: string,
+  livekitIdentity: string,
+  utteranceId: string | undefined,
+  code: string
+): Promise<void> {
   try {
-    await redis.publish(`room:${roomId}:events`, JSON.stringify({ type: "caption-error", code }));
+    const state = await getRoomState(roomId);
+    const speaker = state.members.find((member) => member.livekitIdentity === livekitIdentity);
+    if (!speaker) return;
+    await redis.publish(`room:${roomId}:events`, JSON.stringify({
+      type: "speech-error",
+      speakerId: speaker.userId,
+      ...(utteranceId ? { utteranceId } : {}),
+      code
+    }));
   } catch (error) {
     console.error(JSON.stringify({
-      event: "caption_error_publish_failed",
+      event: "speech_error_publish_failed",
       roomId,
       error: error instanceof Error ? error.name : "unknown"
     }));
   }
 }
 
-async function translateAndPublish(roomId: string, livekitIdentity: string, transcript: string): Promise<void> {
+async function publishSpeechTranscript(
+  roomId: string,
+  livekitIdentity: string,
+  event: SpeechTranscriptEvent
+): Promise<void> {
   const state = await getRoomState(roomId);
   const speaker = state.members.find(member => member.livekitIdentity === livekitIdentity && member.sttConsent);
-  if (!state.active || !speaker || !transcript.trim()) return;
-  const recipients = state.members.filter(member => member.receiveCaptions);
-  const events = await translateCaption({
+  if (!state.active || !speaker) return;
+  await redis.publish(`room:${roomId}:events`, JSON.stringify({ ...event, speakerId: speaker.userId }));
+}
+
+async function publishSpeechTranslation(
+  roomId: string,
+  livekitIdentity: string,
+  utteranceId: string,
+  sourceText: string
+): Promise<void> {
+  const state = await getRoomState(roomId);
+  const speaker = state.members.find(member => member.livekitIdentity === livekitIdentity && member.sttConsent);
+  if (!state.active || !speaker) return;
+  const event: SpeechTranslationEvent = {
+    type: "speech-translation",
     speakerId: speaker.userId,
-    text: transcript,
-    sourceLanguage: speaker.sourceLanguage || undefined,
-    targetLanguages: recipients.map((recipient) => recipient.sourceLanguage || recipient.targetLanguage)
-  }, getTranslationProvider());
-  for (const event of events) {
-    const current = await getRoomState(roomId);
-    const speakerStillConsenting = current.active && current.members.some(
-      member => member.livekitIdentity === livekitIdentity && member.sttConsent
-    );
-    if (!speakerStillConsenting) return;
-    const stillReceiving = current.members.some(member => member.receiveCaptions
-      && (member.sourceLanguage || member.targetLanguage) === event.targetLanguage);
-    if (stillReceiving) {
-      await redis.publish(`room:${roomId}:events`, JSON.stringify(event));
+    utteranceId,
+    sourceText,
+    createdAt: new Date().toISOString()
+  };
+  await redis.publish(`room:${roomId}:events`, JSON.stringify(event));
+}
+
+async function sendSpeechMessage(
+  roomId: string,
+  livekitIdentity: string,
+  utteranceId: string,
+  text: string
+): Promise<void> {
+  if (!internalApiToken) throw new Error("INTERNAL_API_TOKEN is required to send speech chat.");
+  const response = await fetch(
+    `${apiInternalUrl}/api/v1/internal/agent/rooms/${encodeURIComponent(roomId)}/chat`,
+    {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Internal-Token": internalApiToken
+      },
+      body: JSON.stringify({ livekitIdentity, utteranceId, text })
+    }
+  );
+  if (response.ok) return;
+
+  let code = response.status === 503 ? "PROVIDER_NOT_CONFIGURED" : "PROVIDER_UNAVAILABLE";
+  const responseText = await response.text();
+  if (responseText) {
+    try {
+      const body = JSON.parse(responseText) as { error?: { code?: unknown } };
+      if (typeof body.error?.code === "string") code = body.error.code;
+    } catch {
+      // The API may return a non-JSON error body; the status-based code remains actionable.
     }
   }
+  throw new Error(code);
 }
 
 async function startSpeakerSession(
   roomId: string,
   livekitIdentity: string,
   room: Room,
-  onTranscriptFailure: (error: unknown) => void
-): Promise<{ session: AgentSession; publication: RemoteTrackPublication } | null> {
+  onTranscriptFailure: (error: unknown, utteranceId?: string) => void
+): Promise<{
+  session: AgentSession;
+  publication: RemoteTrackPublication;
+  silenceDebouncer: ReturnType<typeof createSpeechSilenceDebouncer>;
+} | null> {
   const publication = getMicrophonePublication(room, livekitIdentity);
   if (!publication) return null;
   publication.setSubscribed(true);
@@ -112,13 +170,33 @@ async function startSpeakerSession(
       language: null
     })
   });
+  const transcriptBuffer = createSpeechTranscriptBuffer(livekitIdentity);
+  let transcriptPublishQueue = Promise.resolve();
+  const silenceDebouncer = createSpeechSilenceDebouncer(() => {
+    const finalized = transcriptBuffer.finalize();
+    if (!finalized) return;
+    void transcriptPublishQueue
+      .then(async () => {
+        await publishSpeechTranslation(roomId, livekitIdentity, finalized.utteranceId, finalized.sourceText);
+        await sendSpeechMessage(roomId, livekitIdentity, finalized.utteranceId, finalized.sourceText);
+      })
+      .catch((error: unknown) => onTranscriptFailure(error, finalized.utteranceId));
+  });
   session.on(AgentSessionEventTypes.UserInputTranscribed, (event) => {
-    if (!event.isFinal || !event.transcript.trim()) return;
-    void translateAndPublish(roomId, livekitIdentity, event.transcript).catch(onTranscriptFailure);
+    const transcript = event.transcript.trim();
+    if (!transcript) return;
+    const transcriptEvent = transcriptBuffer.update(event.itemId, transcript, event.isFinal);
+    const publish = transcriptPublishQueue.then(() =>
+      publishSpeechTranscript(roomId, livekitIdentity, transcriptEvent)
+    );
+    transcriptPublishQueue = publish.catch((error: unknown) =>
+      onTranscriptFailure(error, transcriptEvent.utteranceId)
+    );
+    silenceDebouncer.reset();
   });
   session.on(AgentSessionEventTypes.Error, () => {
     console.error(JSON.stringify({ event: "realtime_session_error", roomId }));
-    void publishCaptionError(roomId, "PROVIDER_UNAVAILABLE");
+    void publishSpeechError(roomId, livekitIdentity, undefined, "PROVIDER_UNAVAILABLE");
   });
   try {
     await session.start({
@@ -137,15 +215,21 @@ async function startSpeakerSession(
       outputOptions: { audioEnabled: false, transcriptionEnabled: false },
       record: false
     });
-    return { session, publication };
+    return { session, publication, silenceDebouncer };
   } catch (error) {
+    silenceDebouncer.cancel();
     publication.setSubscribed(false);
     await session.close();
     throw error;
   }
 }
 
-async function stopSpeakerSession(active: { session: AgentSession; publication: RemoteTrackPublication }): Promise<void> {
+async function stopSpeakerSession(active: {
+  session: AgentSession;
+  publication: RemoteTrackPublication;
+  silenceDebouncer: ReturnType<typeof createSpeechSilenceDebouncer>;
+}): Promise<void> {
+  active.silenceDebouncer.cancel();
   active.publication.setSubscribed(false);
   await active.session.close();
 }
@@ -161,16 +245,20 @@ async function runAgent(ctx: JobContext): Promise<void> {
   const controlChannel = `room:${roomId}:control`;
   const control = redis.duplicate();
   await control.subscribe(controlChannel);
-  const sessions = new Map<string, { session: AgentSession; publication: RemoteTrackPublication }>();
+  const sessions = new Map<string, {
+    session: AgentSession;
+    publication: RemoteTrackPublication;
+    silenceDebouncer: ReturnType<typeof createSpeechSilenceDebouncer>;
+  }>();
   let reconciling = false;
-  const reportFailure = (roomId: string) => (error: unknown) => {
-    const code = error instanceof ProviderError ? error.code : "PROVIDER_UNAVAILABLE";
+  const reportFailure = (roomId: string, livekitIdentity: string) => (error: unknown, utteranceId?: string) => {
+    const code = error instanceof Error ? error.message : "PROVIDER_UNAVAILABLE";
     console.error(JSON.stringify({
-      event: "caption_translation_failed",
+      event: "speech_chat_failed",
       roomId,
       error: code
     }));
-    void publishCaptionError(roomId, code);
+    void publishSpeechError(roomId, livekitIdentity, utteranceId, code);
   };
   const reconcile = async () => {
     if (reconciling) return;
@@ -201,7 +289,7 @@ async function runAgent(ctx: JobContext): Promise<void> {
           roomId,
           identity,
           ctx.room,
-          reportFailure(roomId)
+          reportFailure(roomId, identity)
         );
         if (
           active &&

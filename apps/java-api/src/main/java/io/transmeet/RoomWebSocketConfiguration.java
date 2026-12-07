@@ -314,9 +314,14 @@ class RoomWebSocketHandler extends TextWebSocketHandler {
             }
             String targetLanguage = text(event, "targetLanguage");
             String expectedLanguage = member.sourceLanguage == null ? member.targetLanguage : member.sourceLanguage;
-            if ("caption".equals(type) && (!member.receiveCaptions || !expectedLanguage.equals(targetLanguage))) return;
-            if ("chat-message".equals(type) && (!userId.equals(text(event, "recipientId"))
-                    || !expectedLanguage.equals(targetLanguage))) return;
+            if (("caption".equals(type) || "caption-transcript".equals(type)) && !member.receiveCaptions) return;
+            if ("caption".equals(type) && !expectedLanguage.equals(targetLanguage)) return;
+            if ("speech-error".equals(type) && !userId.equals(text(event, "speakerId"))) return;
+            if ("chat-message".equals(type)) {
+                String chatLanguage = userId.equals(text(event, "senderId"))
+                        ? member.targetLanguage : expectedLanguage;
+                if (!userId.equals(text(event, "recipientId")) || !chatLanguage.equals(targetLanguage)) return;
+            }
             send(socket, new String(message.getBody(), java.nio.charset.StandardCharsets.UTF_8));
         } catch (Exception exception) {
             logger.error("Could not deliver room event to connection {}", socket.getId(), exception);
