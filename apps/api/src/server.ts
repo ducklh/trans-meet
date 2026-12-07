@@ -88,7 +88,8 @@ if (process.env.NODE_ENV === "production") {
     "LIVEKIT_URL",
     "LIVEKIT_API_KEY",
     "LIVEKIT_API_SECRET",
-    "SMTP_HOST"
+    "SMTP_HOST",
+    "INTERNAL_API_TOKEN"
   ];
   const missing = requiredProductionConfig.filter((key) => !process.env[key]?.trim());
   const placeholders = ["local-only", "localhost", "devkey", "secret"];
@@ -373,6 +374,43 @@ app.get("/health/ready", async (_request, reply) => {
     return reply.code(503).send({ status: "not_ready" });
   }
 });
+
+app.get<{ Params: { id: string } }>(
+  "/api/v1/internal/agent/rooms/:id",
+  { config: { rateLimit: { max: 600, timeWindow: "1 minute" } } },
+  async (request, reply) => {
+    const expectedToken = process.env.INTERNAL_API_TOKEN || "";
+    const providedToken = request.headers["x-internal-token"];
+    if (!expectedToken) return fail(reply, 503, "PROVIDER_NOT_CONFIGURED", "Internal agent access is not configured.");
+    if (typeof providedToken !== "string" || !secureEqual(expectedToken, providedToken)) {
+      return fail(reply, 401, "UNAUTHORIZED", "Internal authentication is required.");
+    }
+    const room = await prisma.room.findUnique({
+      where: { id: request.params.id },
+      select: {
+        realtimeEnabled: true,
+        closedAt: true,
+        expiresAt: true,
+        members: {
+          where: { status: "approved", leftAt: null },
+          select: {
+            livekitIdentity: true,
+            userId: true,
+            sttConsent: true,
+            receiveCaptions: true,
+            sourceLanguage: true,
+            targetLanguage: true
+          }
+        }
+      }
+    });
+    if (!room) return { active: false, members: [] };
+    return {
+      active: room.realtimeEnabled && !room.closedAt && room.expiresAt > new Date(),
+      members: room.members
+    };
+  }
+);
 
 app.get("/api/v1/auth/csrf", async (request, reply) => {
   const session = await getSession(request);

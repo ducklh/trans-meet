@@ -56,9 +56,9 @@ Trình duyệt
 ### Thành phần được chọn cho MVP
 
 - **Web**: TypeScript + React + Vite. The current implementation is a browser SPA served by Nginx; do not describe it as Next.js or rely on Next-specific server rendering.
-- **Backend**: TypeScript + Fastify; REST cho nghiệp vụ, WebSocket cho sự kiện realtime.
-- **Database/ORM**: PostgreSQL + Prisma và migration được commit.
-- **Queue/cache**: Redis + BullMQ cho xử lý tài liệu và tác vụ nền.
+- **Backend hiện tại**: Java 21 + Spring Boot 3; REST cho nghiệp vụ, WebSocket cho sự kiện realtime. Fastify được giữ trong profile rollback.
+- **Database/ORM**: PostgreSQL + Spring Data JPA/Flyway cho API Java; Prisma migrations/schema được giữ nguyên để bảo toàn dữ liệu và hỗ trợ rollback.
+- **Queue/cache**: PostgreSQL-backed document queue được Java poll với `FOR UPDATE SKIP LOCKED`; Redis cho pub/sub realtime. BullMQ/Node worker chỉ dùng trong profile rollback.
 - **File storage**: MinIO trong Docker Compose, bucket private.
 - **Cuộc gọi**: LiveKit self-hosted qua WebRTC; backend phát hành token giới hạn phòng/vai trò.
 - **Dịch**: Gemini và Google Cloud Translation qua shared server-side adapter; chọn bằng `TRANSLATION_PROVIDER`. Cùng hợp đồng được dùng cho văn bản và tài liệu, không tự động fallback.
@@ -418,7 +418,7 @@ Thiết lập foreign key, unique constraint và index phù hợp. Mọi truy v�
 
 ### 14.4 Docker Compose và local developer experience
 
-Tạo `docker-compose.yml` để chạy tối thiểu `web`, `api`, `worker`, `document-parser`, `clamav`, `postgres`, `redis`, `minio`, `mailpit` và `livekit`. Yêu cầu:
+`docker-compose.yml` chạy `web`, Java `api`, `agent`, `document-parser`, `clamav`, `postgres`, `redis`, `minio`, `mailpit` và `livekit`. Fastify `api-node` và Node `worker` nằm trong profile `rollback`. Yêu cầu:
 
 - Lệnh khởi chạy chuẩn: `cp .env.example .env`, sau đó `docker compose up --build`; lệnh dừng: `docker compose down`. Không yêu cầu cài Node/Python/PostgreSQL/Redis trên host.
 - `.env.example` phải có giá trị local development đầy đủ để Compose khởi động ngay; mọi credential tĩnh trong đó phải được ghi rõ là local-only, không dùng được production. Chỉ API key Gemini để trống vì người dùng tự cung cấp; thiếu key không được làm hỏng liveness hoặc toàn bộ giao diện.

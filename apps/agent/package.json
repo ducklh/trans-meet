@@ -14,7 +14,6 @@
     "@livekit/agents-plugin-google": "^1.11.1",
     "@livekit/rtc-node": "^1.2.2",
     "@google/genai": "^2.32.0",
-    "@prisma/client": "6.12.0",
     "@trans-meet/shared": "0.1.0",
     "@trans-meet/translation-provider": "0.1.0",
     "ioredis": "^5.8.1",

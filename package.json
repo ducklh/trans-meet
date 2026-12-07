@@ -17,7 +17,10 @@
     "typecheck": "npm run build --workspace @trans-meet/shared && npm run build --workspace @trans-meet/translation-provider && npm run typecheck --workspaces --if-present",
     "test": "npm run test --workspaces --if-present",
     "db:generate": "npm run db:generate --workspace @trans-meet/api",
-    "db:migrate": "npm run db:migrate --workspace @trans-meet/api"
+    "db:migrate": "npm run db:migrate --workspace @trans-meet/api",
+    "build:java": "mvn -f apps/java-api/pom.xml package",
+    "test:java": "mvn -f apps/java-api/pom.xml test",
+    "dev:java": "mvn -f apps/java-api/pom.xml spring-boot:run"
   },
   "devDependencies": {
     "concurrently": "^9.2.1",

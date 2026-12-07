@@ -15,7 +15,6 @@ COPY apps/web/package.json ./apps/web/package.json
 RUN NODE_OPTIONS=--max-old-space-size=768 npm ci --no-audit --no-fund --maxsockets=1
 RUN npm run build --workspace @trans-meet/shared
 RUN npm run build --workspace @trans-meet/translation-provider
-RUN npm run db:generate --workspace @trans-meet/api
 RUN npm run build --workspace @trans-meet/agent
 
 FROM node:24.11.1-bookworm-slim
@@ -25,7 +24,6 @@ RUN apt-get update && apt-get install -y --no-install-recommends openssl && rm -
 COPY --from=build /app/node_modules ./node_modules
 COPY --from=build /app/packages/shared ./packages/shared
 COPY --from=build /app/packages/translation-provider ./packages/translation-provider
-COPY --from=build /app/apps/api/prisma ./apps/api/prisma
 COPY --from=build /app/apps/agent ./apps/agent
 USER node
 CMD ["node", "apps/agent/dist/index.js", "start"]

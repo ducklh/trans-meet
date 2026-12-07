@@ -13,18 +13,21 @@ services:
   api:
     build:
       context: .
-      dockerfile: apps/api/Dockerfile
+      dockerfile: apps/java-api/Dockerfile
     env_file:
       - path: .env
         required: false
     environment:
-      DATABASE_URL: postgresql://transmeet:${POSTGRES_PASSWORD:-local-only-db-password}@postgres:5432/transmeet?schema=public
+      SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/transmeet
+      SPRING_DATASOURCE_USERNAME: transmeet
+      SPRING_DATASOURCE_PASSWORD: ${POSTGRES_PASSWORD:-local-only-db-password}
       REDIS_URL: redis://redis:6379
       MINIO_ENDPOINT: http://minio:9000
       MINIO_PUBLIC_ENDPOINT: ${MINIO_PUBLIC_ENDPOINT:-http://localhost:9000}
       LIVEKIT_INTERNAL_URL: http://livekit:7880
       CODESPACE_NAME: ${CODESPACE_NAME:-}
       GITHUB_CODESPACES_PORT_FORWARDING_DOMAIN: ${GITHUB_CODESPACES_PORT_FORWARDING_DOMAIN:-}
+      INTERNAL_API_TOKEN: ${INTERNAL_API_TOKEN:-local-only-change-before-deploy}
       SMTP_HOST: mailpit
       PORT: 4000
     ports:
@@ -37,13 +40,53 @@ services:
       minio:
         condition: service_healthy
     healthcheck:
-      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:4000/health/ready').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      test: ["CMD", "curl", "--fail", "--silent", "http://127.0.0.1:4000/health/ready"]
       interval: 10s
       timeout: 3s
       retries: 10
     restart: unless-stopped
 
+  api-node:
+    profiles: ["rollback"]
+    build:
+      context: .
+      dockerfile: apps/api/Dockerfile
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      DATABASE_URL: postgresql://transmeet:${POSTGRES_PASSWORD:-local-only-db-password}@postgres:5432/transmeet?schema=public
+      REDIS_URL: redis://redis:6379
+      MINIO_ENDPOINT: http://minio:9000
+      MINIO_PUBLIC_ENDPOINT: ${MINIO_PUBLIC_ENDPOINT:-http://localhost:9000}
+      LIVEKIT_INTERNAL_URL: http://livekit:7880
+      CODESPACE_NAME: ${CODESPACE_NAME:-}
+      GITHUB_CODESPACES_PORT_FORWARDING_DOMAIN: ${GITHUB_CODESPACES_PORT_FORWARDING_DOMAIN:-}
+      INTERNAL_API_TOKEN: ${INTERNAL_API_TOKEN:-local-only-change-before-deploy}
+      SMTP_HOST: mailpit
+      PORT: 4000
+    ports:
+      - "${NODE_API_PORT:-4001}:4000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      minio:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:4000/health/ready').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 10s
+      timeout: 3s
+      retries: 10
+    networks:
+      default:
+        aliases:
+          - api
+    restart: unless-stopped
+
   worker:
+    profiles: ["rollback"]
     build:
       context: .
       dockerfile: apps/worker/Dockerfile
@@ -61,7 +104,7 @@ services:
       - default
       - parser_internal
     depends_on:
-      api:
+      api-node:
         condition: service_healthy
       redis:
         condition: service_healthy
@@ -79,12 +122,13 @@ services:
       - path: .env
         required: false
     environment:
-      DATABASE_URL: postgresql://transmeet:${POSTGRES_PASSWORD:-local-only-db-password}@postgres:5432/transmeet?schema=public
       REDIS_URL: redis://redis:6379
       LIVEKIT_URL: ws://livekit:7880
       LIVEKIT_API_KEY: ${LIVEKIT_API_KEY:-devkey}
       LIVEKIT_API_SECRET: ${LIVEKIT_API_SECRET:-secret}
       LIVEKIT_AGENT_NAME: ${LIVEKIT_AGENT_NAME:-transmeet-captions}
+      API_INTERNAL_URL: http://api:4000
+      INTERNAL_API_TOKEN: ${INTERNAL_API_TOKEN:-local-only-change-before-deploy}
     depends_on:
       api:
         condition: service_healthy

@@ -13,6 +13,11 @@ cp .env.example .env
 docker compose up --build
 ```
 
+- Backend API mặc định là Java 21 + Spring Boot 3; persistence dùng Spring Data JPA và Flyway. Flyway baseline database Prisma hiện tại, không xóa hoặc sửa dữ liệu cũ.
+- Fastify vẫn được giữ để rollback. Chuyển tạm sang Node bằng `docker compose stop api` rồi `docker compose --profile rollback up --build api-node worker`. Java và Node không nên chạy đồng thời; quay lại Java bằng `docker compose --profile rollback stop api-node worker` rồi `docker compose up --build api`.
+- Java thay BullMQ bằng hàng đợi tài liệu lưu trong PostgreSQL và worker poll có khóa `SKIP LOCKED`; worker Node chỉ khởi động trong profile rollback.
+- LiveKit agent vẫn là tiến trình Node riêng, nhưng đọc consent/trạng thái thành viên qua internal API được bảo vệ bằng `INTERNAL_API_TOKEN`, không truy cập PostgreSQL/Prisma trực tiếp.
+
 - Web: http://localhost:3000
 - API: http://localhost:4000/health/ready
 - Mailpit: http://localhost:8025
@@ -21,7 +26,7 @@ docker compose up --build
 
 Khi dùng GitHub Codespaces, truy cập URL được forward của port `3000` (thường là `https://<CODESPACE_NAME>-3000.<GITHUB_CODESPACES_PORT_FORWARDING_DOMAIN>`); URL `https://<CODESPACE_NAME>.github.dev` mở Codespaces/IDE, không phải web app. API được reverse-proxy cùng origin dưới `/api`, nên trình duyệt không gọi `localhost:4000`. Compose tự nhận domain Codespaces để xác thực origin/CSRF; chat realtime dùng vé WebSocket ngắn hạn, chỉ dùng một lần, gắn với phiên và phòng để xử lý handshake bị proxy đổi Origin. Nếu dùng cuộc gọi LiveKit, cần forward thêm port `7880` và để visibility phù hợp; WebRTC media còn tùy thuộc khả năng mạng/UDP của Codespaces.
 
-Đăng ký user trong web. Email xác minh/đặt lại mật khẩu local được xem trong Mailpit. Để dịch, đặt `TRANSLATION_PROVIDER=gemini` và điền `GEMINI_API_KEY`, hoặc đặt `TRANSLATION_PROVIDER=google-cloud-translation` và điền `GOOGLE_TRANSLATE_API_KEY` trong `.env`; sau đó khởi động lại API và worker. Cùng một adapter được dùng cho dịch văn bản, chat phòng họp, phụ đề và tài liệu. Trước khi gọi provider, hệ thống thay email, số điện thoại, chuỗi số dài, mã định danh và giá trị có nhãn tên/tài khoản/địa chỉ/thẻ bằng placeholder; giá trị gốc chỉ được khôi phục trong tiến trình server/worker. Đây là masking theo mẫu, không thể nhận diện mọi dạng dữ liệu nhạy cảm. Có thể cấu hình glossary cố định qua `TRANSLATION_GLOSSARY`, ví dụ `[{"source":"AUTH_FAILED","targetLanguage":"vi","translation":"Lỗi xác thực"}]`. Provider key chỉ được đọc phía server. Không có key thì ứng dụng chạy bình thường, nhưng thao tác dịch trả lỗi cấu hình rõ.
+Đăng ký user trong web. Email xác minh/đặt lại mật khẩu local được xem trong Mailpit. Để dịch, đặt `TRANSLATION_PROVIDER=gemini` và điền `GEMINI_API_KEY`, hoặc đặt `TRANSLATION_PROVIDER=google-cloud-translation` và điền `GOOGLE_TRANSLATE_API_KEY` trong `.env`; sau đó khởi động lại API. Cùng một adapter được dùng cho dịch văn bản, chat phòng họp, phụ đề và tài liệu. Trước khi gọi provider, hệ thống thay email, số điện thoại, chuỗi số dài, mã định danh và giá trị có nhãn tên/tài khoản/địa chỉ/thẻ bằng placeholder; giá trị gốc chỉ được khôi phục trong tiến trình server/worker. Đây là masking theo mẫu, không thể nhận diện mọi dạng dữ liệu nhạy cảm. Có thể cấu hình glossary cố định qua `TRANSLATION_GLOSSARY`, ví dụ `[{"source":"AUTH_FAILED","targetLanguage":"vi","translation":"Lỗi xác thực"}]`. Provider key chỉ được đọc phía server. Không có key thì ứng dụng chạy bình thường, nhưng thao tác dịch trả lỗi cấu hình rõ.
 
 Chỉ dùng credential trong `.env.example` ở máy local. Đây không phải cấu hình production. `docker compose down` giữ dữ liệu; xóa toàn bộ dữ liệu local bằng `docker compose down -v` (thao tác này không thể hoàn tác).
 
@@ -40,12 +45,12 @@ Chỉ dùng credential trong `.env.example` ở máy local. Đây không phải 
 
 ```sh
 npm install
-npm run db:generate
-npm run db:migrate
-npm run dev
+mvn -f apps/java-api/pom.xml test
+mvn -f apps/java-api/pom.xml package
+npm run build
 npm run lint
 npm run typecheck
 npm test
 ```
 
-Khi chạy ngoài Docker cần tự cung cấp PostgreSQL, Redis, MinIO, mail server và LiveKit tương ứng với `.env`.
+`npm run build`, `npm run dev`, Prisma và Node worker vẫn phục vụ backend cũ khi cần rollback. Để chạy Java từ host với các dịch vụ Docker đang bật, đặt `SPRING_DATASOURCE_URL=jdbc:postgresql://localhost:5432/transmeet` rồi chạy `mvn -f apps/java-api/pom.xml spring-boot:run`. Cần PostgreSQL, Redis, MinIO, mail server, LiveKit, ClamAV và document-parser tương ứng với `.env`.
