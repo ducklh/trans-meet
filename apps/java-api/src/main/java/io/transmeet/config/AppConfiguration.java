@@ -61,9 +61,14 @@ public class AppConfiguration {
                 && properties.codespaces().name().matches("[a-z0-9-]+")
                 && properties.codespaces().domain() != null
                 && properties.codespaces().domain().matches("[a-z0-9.-]+")) {
-            return List.of("https://" + properties.codespaces().name() + "-3000."
-                    + properties.codespaces().domain());
+            return List.of(
+                    "https://" + properties.codespaces().name() + "-3000." + properties.codespaces().domain(),
+                    "https://" + properties.codespaces().name() + "-3001." + properties.codespaces().domain());
         }
-        return List.of(URI.create(properties.appBaseUrl()).resolve("/").toString().replaceAll("/$", ""));
+        return java.util.stream.Stream.of(properties.appBaseUrl(), properties.adminBaseUrl())
+                .filter(value -> value != null && !value.isBlank())
+                .map(value -> URI.create(value).resolve("/").toString().replaceAll("/$", ""))
+                .distinct()
+                .toList();
     }
 }

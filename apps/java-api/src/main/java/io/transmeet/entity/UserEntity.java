@@ -17,6 +17,8 @@ public class UserEntity {
     @Column(nullable = false) public String email;
     @Column(nullable = false) public String passwordHash;
     @Column(nullable = false) public boolean emailVerified;
+    @Column(nullable = false) public String role;
+    @Column(nullable = false) public boolean locked;
     public String preferredLanguage;
     @Column(nullable = false) public LocalDateTime createdAt;
     @Column(nullable = false) public LocalDateTime updatedAt;

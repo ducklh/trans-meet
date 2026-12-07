@@ -83,7 +83,11 @@ public class AuthService {
     if (session == null || session.revokedAt != null
                 || !session.expiresAt.isAfter(now) || !session.idleExpires.isAfter(now)) return null;
         UserEntity user = users.findById(session.userId).orElse(null);
-    if (user == null) return null;
+    if (user == null || user.locked) {
+        session.revokedAt = now;
+        sessions.save(session);
+        return null;
+    }
         session.lastSeenAt = now;
         session.idleExpires = min(now.plusHours(properties.idleHours()), session.expiresAt);
         sessions.save(session);
@@ -108,7 +112,11 @@ public class AuthService {
     if (session == null || session.revokedAt != null
                 || !session.expiresAt.isAfter(now) || !session.idleExpires.isAfter(now)) return null;
         UserEntity user = users.findById(session.userId).orElse(null);
-    if (user == null) return null;
+    if (user == null || user.locked) {
+            session.revokedAt = now;
+            sessions.save(session);
+            return null;
+        }
         session.lastSeenAt = now;
         session.idleExpires = min(now.plusHours(properties.idleHours()), session.expiresAt);
         sessions.save(session);
@@ -122,7 +130,7 @@ public class AuthService {
     if (session == null || session.revokedAt != null
                 || !session.expiresAt.isAfter(now) || !session.idleExpires.isAfter(now)) return null;
         UserEntity user = users.findById(session.userId).orElse(null);
-        return user == null ? null : new SessionContext(session, user);
+        return user == null || user.locked ? null : new SessionContext(session, user);
     }
 
     public SessionContext requireSession(HttpServletRequest request) {
@@ -229,7 +237,11 @@ public class AuthService {
     if (session == null || session.revokedAt != null
                 || !session.expiresAt.isAfter(now) || !session.idleExpires.isAfter(now)) return null;
         UserEntity user = users.findById(session.userId).orElse(null);
-    if (user == null) return null;
+    if (user == null || user.locked) {
+            session.revokedAt = now;
+            sessions.save(session);
+            return null;
+        }
         session.lastSeenAt = now;
         session.idleExpires = min(now.plusHours(properties.idleHours()), session.expiresAt);
         sessions.save(session);

@@ -96,6 +96,8 @@ public class AuthApplicationService {
         user.email = email;
         user.passwordHash = auth.encodePassword(password);
         user.emailVerified = false;
+        user.role = "USER";
+        user.locked = false;
         user.createdAt = AuthService.utcNow();
         user.updatedAt = user.createdAt;
         try {
@@ -125,6 +127,10 @@ public class AuthApplicationService {
         boolean valid = auth.matchesPassword(password, user == null ? auth.dummyPasswordHash() : user.passwordHash);
         if (user == null || !valid) {
             audit.record("auth.login_failed", user == null ? null : user.id, null);
+            throw new ApiException(HttpStatus.UNAUTHORIZED, "UNAUTHORIZED", "Invalid email or password.");
+        }
+        if (user.locked) {
+            audit.record("auth.login_blocked", user.id, null);
             throw new ApiException(HttpStatus.UNAUTHORIZED, "UNAUTHORIZED", "Invalid email or password.");
         }
         String csrf = auth.createSession(user.id, response);

@@ -8,6 +8,23 @@ services:
     depends_on:
       api:
         condition: service_healthy
+    networks:
+      admin_proxy_internal:
+        ipv4_address: 172.29.250.3
+    restart: unless-stopped
+
+  admin:
+    build:
+      context: .
+      dockerfile: apps/admin/Dockerfile
+    ports:
+      - "127.0.0.1:3001:80"
+    depends_on:
+      api:
+        condition: service_healthy
+    networks:
+      admin_proxy_internal:
+        ipv4_address: 172.29.250.4
     restart: unless-stopped
 
   api:
@@ -27,11 +44,19 @@ services:
       LIVEKIT_INTERNAL_URL: http://livekit:7880
       CODESPACE_NAME: ${CODESPACE_NAME:-}
       GITHUB_CODESPACES_PORT_FORWARDING_DOMAIN: ${GITHUB_CODESPACES_PORT_FORWARDING_DOMAIN:-}
+      ADMIN_BASE_URL: ${ADMIN_BASE_URL:-http://localhost:3001}
+      ADMIN_BOOTSTRAP_EMAIL: ${ADMIN_BOOTSTRAP_EMAIL:-}
+      ADMIN_BOOTSTRAP_PASSWORD: ${ADMIN_BOOTSTRAP_PASSWORD:-}
+      TRUSTED_PROXY_CIDRS: ${TRUSTED_PROXY_CIDRS:-172.29.250.3/32,172.29.250.4/32}
       INTERNAL_API_TOKEN: ${INTERNAL_API_TOKEN:-local-only-change-before-deploy}
       SMTP_HOST: mailpit
       PORT: 4000
     ports:
       - "4000:4000"
+    networks:
+      default: {}
+      admin_proxy_internal:
+        ipv4_address: 172.29.250.2
     depends_on:
       postgres:
         condition: service_healthy
@@ -169,3 +194,8 @@ volumes:
 networks:
   parser_internal:
     internal: true
+  admin_proxy_internal:
+    internal: true
+    ipam:
+      config:
+        - subnet: 172.29.250.0/28

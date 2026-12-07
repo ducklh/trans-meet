@@ -15,6 +15,7 @@ import org.springframework.stereotype.Component;
 class ProductionConfigurationValidator {
     private static final List<String> REQUIRED = List.of(
             "APP_BASE_URL",
+            "ADMIN_BASE_URL",
             "SPRING_DATASOURCE_URL",
             "SPRING_DATASOURCE_USERNAME",
             "SPRING_DATASOURCE_PASSWORD",
@@ -43,13 +44,14 @@ class ProductionConfigurationValidator {
                 })
                 .toList();
         boolean secureAppUrl = isHttps(properties.appBaseUrl());
+        boolean secureAdminUrl = isHttps(properties.adminBaseUrl());
         boolean secureCookie = properties.cookieSecure() || secureAppUrl;
         boolean securePublicServices = isHttps(properties.minio().publicEndpoint())
                 && isWss(properties.livekit().publicUrl());
         boolean strongInternalToken = properties.internalToken() != null
                 && properties.internalToken().length() >= 32
                 && PLACEHOLDERS.stream().noneMatch(properties.internalToken().toLowerCase()::contains);
-        if (!missing.isEmpty() || !weak.isEmpty() || !secureAppUrl || !secureCookie
+        if (!missing.isEmpty() || !weak.isEmpty() || !secureAppUrl || !secureAdminUrl || !secureCookie
                 || !securePublicServices || !strongInternalToken) {
             throw new IllegalStateException("Invalid production configuration. Missing: "
                     + (missing.isEmpty() ? "none" : String.join(", ", missing))

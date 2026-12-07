@@ -141,16 +141,18 @@ class BrowserSecurityFilter extends OncePerRequestFilter {
                 || !properties.codespaces().name().matches("[a-z0-9-]+")
                 || properties.codespaces().domain() == null
                 || !properties.codespaces().domain().matches("[a-z0-9.-]+")
-                || !"http://localhost:3000".equals(origin)) {
+                || !("http://localhost:3000".equals(origin) || "http://localhost:3001".equals(origin))) {
             return false;
         }
         String codespaceOrigin = allowedOrigins.getFirst();
         if ("same-origin".equals(fetchSite)) return true;
         if (referer == null) return false;
         try {
-            return URI.create(referer).getScheme() != null
-                    && URI.create(referer).getAuthority() != null
-                    && codespaceOrigin.equals(URI.create(referer).getScheme() + "://" + URI.create(referer).getAuthority());
+            URI parsedReferer = URI.create(referer);
+            String refererOrigin = parsedReferer.getScheme() + "://" + parsedReferer.getAuthority();
+            return parsedReferer.getScheme() != null
+                    && parsedReferer.getAuthority() != null
+                    && (codespaceOrigin.equals(refererOrigin) || origin.equals(refererOrigin));
         } catch (IllegalArgumentException exception) {
             return false;
         }

@@ -5,6 +5,7 @@ import org.springframework.boot.context.properties.ConfigurationProperties;
 @ConfigurationProperties(prefix = "transmeet")
 public record TransMeetProperties(
         String appBaseUrl,
+        String adminBaseUrl,
         boolean cookieSecure,
         String cookieName,
         int sessionHours,
@@ -14,7 +15,10 @@ public record TransMeetProperties(
         Documents documents,
         Translation translation,
         Codespaces codespaces,
-        String internalToken
+        String internalToken,
+        String trustedProxyCidrs,
+        String bootstrapAdminEmail,
+        String bootstrapAdminPassword
 ) {
     public record Minio(String endpoint, String publicEndpoint, String accessKey, String secretKey, String bucket) {}
     public record LiveKit(String internalUrl, String publicUrl, String apiKey, String apiSecret, String agentName) {}

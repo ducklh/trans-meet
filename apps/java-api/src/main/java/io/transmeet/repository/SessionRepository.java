@@ -11,4 +11,5 @@ import org.springframework.data.repository.query.Param;
 public interface SessionRepository extends JpaRepository<SessionEntity, String> {
     Optional<SessionEntity> findByTokenHash(String tokenHash);
     List<SessionEntity> findByUserIdAndRevokedAtIsNullAndExpiresAtAfter(String userId, LocalDateTime now);
+    long countByRevokedAtIsNullAndExpiresAtAfter(LocalDateTime now);
 }

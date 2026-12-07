@@ -57,11 +57,17 @@ public class TranslationService {
     private final TransMeetProperties.Translation settings;
     private final RestClient restClient;
     private final ObjectMapper objectMapper;
+    private final SensitiveTermRepository sensitiveTerms;
 
-    public TranslationService(TransMeetProperties properties, RestClient restClient, ObjectMapper objectMapper) {
+    public TranslationService(
+            TransMeetProperties properties,
+            RestClient restClient,
+            ObjectMapper objectMapper,
+            SensitiveTermRepository sensitiveTerms) {
         this.settings = properties.translation();
         this.restClient = restClient;
         this.objectMapper = objectMapper;
+        this.sensitiveTerms = sensitiveTerms;
     }
 
     public TranslationCapabilitiesResponse capabilities() {
@@ -78,6 +84,10 @@ public class TranslationService {
         Map<String, String> protectedValues = new LinkedHashMap<>();
         String text = protectGlossary(input.text(), input.targetLanguage(), protectedValues);
         text = maskSensitive(text, protectedValues);
+        text = SensitiveTermMasker.mask(
+                text,
+                sensitiveTerms.findAllByOrderByCreatedAtDesc().stream().map(term -> term.term).toList(),
+                protectedValues);
         TranslationResult translated = translateProvider(new TranslationInput(text, input.sourceLanguage(), input.targetLanguage()));
     return new TranslationResult(
     restore(translated.translatedText(), protectedValues),
