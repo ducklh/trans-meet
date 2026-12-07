@@ -13,6 +13,18 @@ const VOICE_SEND_IDLE_MS = 2000;
 
 type User = { id: string; email: string; emailVerified: boolean; preferredLanguage?: string | null };
 type RoomInfo = { id: string; code: string; name: string; realtimeEnabled?: boolean };
+type MeetingHistoryRoom = {
+  id: string;
+  code: string;
+  name: string;
+  role: string;
+  status: string;
+  locked: boolean;
+  closedAt: string | null;
+  expiresAt: string;
+  createdAt: string;
+  lastMessageAt: string | null;
+};
 type RoomCaption = {
   speakerId: string;
   sourceText: string;
@@ -227,6 +239,14 @@ function App() {
   const [roomPassword, setRoomPassword] = useState("");
   const [roomCreating, setRoomCreating] = useState(false);
   const [room, setRoom] = useState<RoomInfo | null>(null);
+  const [roomNameDraft, setRoomNameDraft] = useState("");
+  const [roomNameSaving, setRoomNameSaving] = useState(false);
+  const [meetingHistoryRooms, setMeetingHistoryRooms] = useState<MeetingHistoryRoom[]>([]);
+  const [meetingHistoryLoading, setMeetingHistoryLoading] = useState(false);
+  const [roomHistoryRoom, setRoomHistoryRoom] = useState<MeetingHistoryRoom | null>(null);
+  const [roomHistoryMessages, setRoomHistoryMessages] = useState<RoomChatMessage[]>([]);
+  const [roomHistoryHasMore, setRoomHistoryHasMore] = useState(false);
+  const [roomHistoryLoading, setRoomHistoryLoading] = useState(false);
   const [roomToken, setRoomToken] = useState("");
   const [roomUrl, setRoomUrl] = useState(LIVEKIT_FALLBACK);
   const [isRoomHost, setIsRoomHost] = useState(false);
@@ -307,6 +327,10 @@ function App() {
     return () => mediaQuery.removeEventListener("change", updateLayout);
   }, []);
 
+  useEffect(() => {
+    if (page === "rooms" && user) void loadMeetingHistoryRooms();
+  }, [page, user?.id]);
+
   async function refreshCsrfToken(): Promise<string> {
     if (!csrfRefreshRef.current) {
       csrfRefreshRef.current = (async () => {
@@ -325,6 +349,18 @@ function App() {
       return await pendingRefresh;
     } finally {
       if (csrfRefreshRef.current === pendingRefresh) csrfRefreshRef.current = null;
+    }
+  }
+
+  async function loadMeetingHistoryRooms() {
+    setMeetingHistoryLoading(true);
+    try {
+      const data = await request<{ rooms: MeetingHistoryRoom[] }>("/rooms");
+      setMeetingHistoryRooms(data.rooms);
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : "Không thể tải danh sách phòng họp.");
+    } finally {
+      setMeetingHistoryLoading(false);
     }
   }
 
@@ -480,6 +516,16 @@ function App() {
           if (messageEvent.data === "pong") return;
           try {
             const event = JSON.parse(messageEvent.data) as Record<string, unknown> & { type?: string; code?: string };
+            if (event.type === "member-kicked") {
+              void leaveRoom(true);
+              setMessage("Bạn đã bị host đưa khỏi phòng họp.");
+              return;
+            }
+            if (event.type === "room-closed") {
+              void leaveRoom(true);
+              setMessage("Phòng họp đã kết thúc. Bạn có thể xem lại nội dung trong danh sách phòng.");
+              return;
+            }
             if (event.type === "room-ready") {
               ready = true;
               window.clearTimeout(readyTimeout);
@@ -830,6 +876,7 @@ function App() {
         name: roomDetails.name,
         realtimeEnabled: roomDetails.realtimeEnabled
       });
+      setRoomNameDraft(roomDetails.name);
       window.sessionStorage.setItem(ACTIVE_ROOM_SESSION_KEY, roomDetails.id);
       setIsRoomHost(roomDetails.role === "host");
       setRoomLocked(roomDetails.locked);
@@ -857,6 +904,78 @@ function App() {
       window.sessionStorage.removeItem(ACTIVE_ROOM_SESSION_KEY);
       setMessage(error instanceof Error ? error.message : "Không thể kết nối phòng.");
     }
+  }
+
+  async function openRoomHistory(historyRoom: MeetingHistoryRoom, before?: string) {
+    setRoomHistoryLoading(true);
+    try {
+      const history = await request<{ messages: RoomChatMessage[]; hasMore: boolean }>(
+        `/rooms/${historyRoom.id}/chat${before ? `?before=${encodeURIComponent(before)}` : ""}`
+      );
+      setRoomHistoryRoom(historyRoom);
+      setRoomHistoryMessages((current) => before ? [...history.messages, ...current] : history.messages);
+      setRoomHistoryHasMore(history.hasMore);
+      setPage("room-history");
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : "Không thể tải nội dung phòng họp.");
+    } finally {
+      setRoomHistoryLoading(false);
+    }
+  }
+
+  async function openMeetingHistoryRoom(historyRoom: MeetingHistoryRoom) {
+    const available = !historyRoom.closedAt && new Date(historyRoom.expiresAt).getTime() > Date.now();
+    if (available && !historyRoom.locked && historyRoom.status === "left") {
+      try {
+        const result = await request<{ roomId: string; status: string }>("/rooms/" + historyRoom.id + "/rejoin", {
+          method: "POST"
+        });
+        if (result.status === "pending") {
+          setWaitingRoomId(result.roomId);
+          setMessage("Đang chờ host duyệt yêu cầu vào lại phòng.");
+          await loadMeetingHistoryRooms();
+          return;
+        }
+        await enterRoom(result.roomId);
+        return;
+      } catch (error) {
+        setMessage(error instanceof Error ? error.message : "Không thể vào lại phòng.");
+        return;
+      }
+    }
+    if (available && !historyRoom.locked && historyRoom.status === "approved") {
+      await enterRoom(historyRoom.id);
+      return;
+    }
+    await openRoomHistory(historyRoom);
+  }
+
+  async function renameRoom() {
+    if (!room || !isRoomHost || roomNameSaving) return;
+    const name = roomNameDraft.trim();
+    if (!name || name.length > 100) {
+      setMessage("Tên phòng phải có từ 1 đến 100 ký tự.");
+      return;
+    }
+    setRoomNameSaving(true);
+    try {
+      await request<{ id: string; name: string }>(`/rooms/${room.id}`, {
+        method: "PATCH",
+        body: JSON.stringify({ name })
+      });
+      setRoom((current) => current ? { ...current, name } : current);
+      setMeetingHistoryRooms((rooms) => rooms.map((item) => item.id === room.id ? { ...item, name } : item));
+      setMessage("Đã đổi tên phòng họp.");
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : "Không thể đổi tên phòng họp.");
+    } finally {
+      setRoomNameSaving(false);
+    }
+  }
+
+  async function loadOlderRoomHistory() {
+    if (!roomHistoryRoom || !roomHistoryHasMore || roomHistoryLoading || !roomHistoryMessages[0]) return;
+    await openRoomHistory(roomHistoryRoom, roomHistoryMessages[0].messageId);
   }
 
   async function loadOlderRoomChat() {
@@ -1332,7 +1451,7 @@ function App() {
     }
   }
 
-  async function leaveRoom() {
+  async function leaveRoom(skipServerUpdate = false) {
     voiceInputRequestedRef.current = false;
     if (voiceSendTimerRef.current !== undefined) {
       window.clearTimeout(voiceSendTimerRef.current);
@@ -1357,7 +1476,7 @@ function App() {
     setVoiceInputEnabled(false);
     setRoomSettingsOpen(false);
     let leaveError: string | null = null;
-    if (room) {
+    if (room && !skipServerUpdate) {
       try {
         await request(`/rooms/${room.id}/${isRoomHost ? "close" : "leave"}`, { method: "POST" });
       } catch (error) {
@@ -1473,7 +1592,7 @@ function App() {
         <button className={page === "translate" ? "nav-item active" : "nav-item"} onClick={() => setPage("translate")}>✳ <span>Dịch tin nhắn</span></button>
         <button className={page === "documents" ? "nav-item active" : "nav-item"} onClick={() => setPage("documents")}>▤ <span>Tài liệu</span></button>
         <button className={page === "history" ? "nav-item active" : "nav-item"} onClick={() => setPage("history")}>◷ <span>Lịch sử</span></button>
-        <button className={page === "meeting" || page === "rooms" ? "nav-item active" : "nav-item"} onClick={() => setPage("rooms")}>◉ <span>Phòng họp</span></button>
+        <button className={page === "meeting" || page === "rooms" || page === "room-history" ? "nav-item active" : "nav-item"} onClick={() => setPage("rooms")}>◉ <span>Phòng họp</span></button>
         <div className="sidebar-spacer" />
         <button className="nav-item" onClick={openLanguagePreferenceDialog}>文 <span>Ngôn ngữ mặc định</span></button>
         <button className={page === "settings" ? "nav-item active" : "nav-item"} onClick={() => setPage("settings")}>⚙ <span>Tài khoản &amp; bảo mật</span></button>
@@ -1517,7 +1636,7 @@ function App() {
         </section>
       </div>}
       <main className={page === "meeting" ? "main meeting-main" : "main"}>
-        <header className="topbar"><div><span className="eyebrow">TRANS MEET / WORKSPACE</span><h1>{page === "translate" ? "Dịch tin nhắn" : page === "documents" ? "Dịch tài liệu" : page === "history" ? "Lịch sử dịch" : page === "settings" ? "Tài khoản & bảo mật" : page === "meeting" ? "Phòng họp" : "Cuộc họp"}</h1></div><div className="secure-pill"><span /> Phiên được bảo vệ</div></header>
+        <header className="topbar"><div><span className="eyebrow">TRANS MEET / WORKSPACE</span><h1>{page === "translate" ? "Dịch tin nhắn" : page === "documents" ? "Dịch tài liệu" : page === "history" ? "Lịch sử dịch" : page === "settings" ? "Tài khoản & bảo mật" : page === "meeting" ? "Phòng họp" : page === "room-history" ? "Nội dung cuộc họp" : "Cuộc họp"}</h1></div><div className="secure-pill"><span /> Phiên được bảo vệ</div></header>
         {message && <div className="notice" role="status">{message}</div>}
         {page === "translate" && <section className="content-card">
           <div className="card-intro"><div><span className="section-kicker">DỊCH VĂN BẢN</span><h2>Viết tự nhiên. Hiểu mọi ngôn ngữ.</h2><p>Nội dung chỉ được gửi tới {translationProvider === "google-cloud-translation" ? "Google Cloud Translation" : translationProvider === "mock" ? "mock provider" : "Gemini"} khi bạn yêu cầu dịch.</p></div><span className="sparkle">✳</span></div>
@@ -1547,6 +1666,52 @@ function App() {
               <button className="button secondary full" disabled={!roomCode && !roomInviteToken} onClick={() => void joinRoom()}>Tham gia phòng</button>
             </section>
           </div>
+          <section className="meeting-history">
+            <header>
+              <div><h3>Phòng đã tham gia</h3><p>Phòng đang mở có thể vào lại; phòng đã kết thúc chỉ xem được tin nhắn đã lưu.</p></div>
+              <button className="button secondary" disabled={meetingHistoryLoading} onClick={() => void loadMeetingHistoryRooms()}>{meetingHistoryLoading ? "Đang tải…" : "Làm mới"}</button>
+            </header>
+            {meetingHistoryLoading && meetingHistoryRooms.length === 0
+              ? <p className="room-history-empty">Đang tải danh sách phòng…</p>
+              : meetingHistoryRooms.length === 0
+                ? <p className="room-history-empty">Bạn chưa tham gia phòng họp nào.</p>
+                : <div className="meeting-history-list">{meetingHistoryRooms.map((historyRoom) => {
+                  const available = !historyRoom.closedAt && new Date(historyRoom.expiresAt).getTime() > Date.now();
+                  const roomStatus = !available
+                    ? "Đã kết thúc"
+                    : historyRoom.locked
+                      ? "Đang khóa"
+                      : historyRoom.status === "left"
+                        ? "Đã rời"
+                        : "Đang mở";
+                  return <article className="meeting-history-card" key={historyRoom.id}>
+                    <div className="meeting-history-card-heading">
+                      <strong>{historyRoom.name}</strong>
+                      <span className={`meeting-history-status${available && !historyRoom.locked ? " active" : ""}`}>{roomStatus}</span>
+                    </div>
+                    <p>{historyRoom.role === "host" ? "Host" : "Thành viên"} · Mã {historyRoom.code} · {new Date(historyRoom.createdAt).toLocaleString("vi-VN")}</p>
+                    <button className="button secondary" onClick={() => void openMeetingHistoryRoom(historyRoom)}>
+                      {available && !historyRoom.locked ? historyRoom.status === "left" ? "Vào lại phòng" : "Vào phòng" : "Xem nội dung"}
+                    </button>
+                  </article>;
+                })}</div>}
+          </section>
+        </section>}
+        {page === "room-history" && roomHistoryRoom && <section className="content-card room-history-view">
+          <div className="room-history-view-heading">
+            <div><span className="section-kicker">LỊCH SỬ PHÒNG HỌP</span><h2>{roomHistoryRoom.name}</h2><p>Mã {roomHistoryRoom.code} · Chỉ xem tin nhắn chat đã lưu. Âm thanh và transcript phụ đề không được lưu.</p></div>
+            <button className="button secondary" onClick={() => setPage("rooms")}>Quay lại danh sách</button>
+          </div>
+          <div className="room-history-messages">
+            {roomHistoryHasMore && <button className="button secondary" disabled={roomHistoryLoading} onClick={() => void loadOlderRoomHistory()}>{roomHistoryLoading ? "Đang tải…" : "Tải tin nhắn cũ hơn"}</button>}
+            {roomHistoryMessages.length === 0 && !roomHistoryLoading
+              ? <p className="room-history-empty">Phòng này chưa có tin nhắn chat được lưu.</p>
+              : roomHistoryMessages.map((item) => <article className="room-history-message" key={item.messageId}>
+                <header><span>{item.senderId === user.id ? "Bạn" : `Thành viên ${item.senderId.slice(0, 8)}`}</span><time>{new Date(item.createdAt).toLocaleString("vi-VN")}</time></header>
+                <p>{item.sourceText}</p>
+                {item.translatedText && <p className="room-history-translation">{item.translatedText}</p>}
+              </article>)}
+          </div>
         </section>}
         {page === "history" && <section className="content-card narrow"><span className="section-kicker">BẢN DỊCH ĐÃ LƯU</span><h2>Lịch sử dịch</h2><p>Chỉ lưu các nội dung bạn đã chủ động chọn lưu khi dịch.</p>{historyLoading ? <p>Đang tải lịch sử…</p> : history.length === 0 ? <p>Chưa có bản dịch nào được lưu.</p> : history.map((record) => <article className="history-card" key={record.id}><header><span>{record.sourceLanguage || "Tự phát hiện"} → {record.targetLanguage} · {new Date(record.createdAt).toLocaleString("vi-VN")}</span><button className="text-button reject" onClick={() => void deleteTranslation(record.id)}>Xóa</button></header><p>{record.sourceText}</p><p>{record.translatedText}</p></article>)}</section>}
         {page === "settings" && <section className="content-card narrow"><span className="section-kicker">BẢO MẬT TÀI KHOẢN</span><h2>Phiên đăng nhập đang hoạt động</h2><p>Thu hồi các phiên bạn không nhận ra hoặc không còn sử dụng. Phiên hiện tại sẽ đăng xuất ngay nếu bạn thu hồi nó.</p><button className="button secondary" disabled={sessionsLoading} onClick={() => void loadSessions()}>Làm mới danh sách</button>{sessionsLoading ? <p>Đang tải phiên đăng nhập…</p> : sessions.length === 0 ? <p>Không có phiên đăng nhập đang hoạt động.</p> : sessions.map((session) => <div className="session-card" key={session.id}><div><strong>{session.isCurrent ? "Phiên hiện tại" : "Phiên đăng nhập khác"}</strong><span>Bắt đầu: {new Date(session.createdAt).toLocaleString("vi-VN")}</span><span>Hoạt động gần nhất: {new Date(session.lastSeenAt).toLocaleString("vi-VN")}</span><span>Hết hạn: {new Date(session.expiresAt).toLocaleString("vi-VN")}</span></div><button className="button danger" onClick={() => void revokeSession(session.id)}>Thu hồi</button></div>)}<div className="account-delete"><h3>Xóa tài khoản</h3><p>Xóa tài khoản, bản dịch đã lưu, tài liệu và phòng bạn tạo. Không thể hoàn tác.</p><label className="field">Mật khẩu hiện tại<input type="password" autoComplete="current-password" value={accountPassword} onChange={(event) => setAccountPassword(event.target.value)} /></label><button className="button danger" disabled={!accountPassword} onClick={() => void deleteAccount()}>Xóa tài khoản và dữ liệu</button></div></section>}
@@ -1554,7 +1719,7 @@ function App() {
           <div className="meeting-info">
             <div className="meeting-room-identity">
               <span className="live-dot" />
-              <strong>Đang họp</strong>
+              <strong>{room.name}</strong>
               <span className="meeting-room-code">Mã {room.code}</span>
               <button className="toolbar-icon-button" title="Sao chép mã phòng" aria-label="Sao chép mã phòng" onClick={() => void copyText(room.code, "Đã sao chép mã phòng.")}>⧉</button>
             </div>
@@ -1640,6 +1805,10 @@ function App() {
                 <button className="toolbar-icon-button" title="Đóng cài đặt" aria-label="Đóng cài đặt" onClick={() => setRoomSettingsOpen(false)}>×</button>
               </header>
             <div className="room-settings-body">
+              {isRoomHost && <form className="room-rename-form" onSubmit={(event) => { event.preventDefault(); void renameRoom(); }}>
+                <label className="field">Tên phòng họp<input value={roomNameDraft} maxLength={100} onChange={(event) => setRoomNameDraft(event.target.value)} /></label>
+                <button className="button secondary" type="submit" disabled={roomNameSaving || !roomNameDraft.trim()}>{roomNameSaving ? "Đang lưu…" : "Đổi tên phòng"}</button>
+              </form>}
               {isRoomHost && <div className="room-admin">
                 <section>
                   <strong>Yêu cầu đang chờ ({pendingMembers.length})</strong>

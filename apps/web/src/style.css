@@ -164,7 +164,7 @@ body:has(.meeting-shell){height:100dvh;min-height:0;overflow:hidden}
 .meeting-main .room-chat{min-width:0;min-height:0}
 .meeting-main .room-chat>header,.meeting-main .room-chat-feed,.meeting-main .room-chat-compose{width:100%;margin-right:0;margin-left:0}
 .meeting-room-identity,.meeting-actions{display:flex;align-items:center;gap:9px;min-width:0}
-.meeting-room-identity strong{font-size:12px;font-weight:600;color:#dfe4ee}
+.meeting-room-identity strong{max-width:180px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:12px;font-weight:600;color:#dfe4ee}
 .meeting-room-code{color:#7f8ba0;font-size:11px}
 .toolbar-icon-button{display:grid;place-items:center;width:34px;height:34px;padding:0;border:0;border-radius:8px;background:transparent;color:#9da9ba;font-size:16px;transition:background .15s,color .15s}
 .toolbar-icon-button:hover,.toolbar-icon-button.active{background:#ffffff0b;color:#eff1f8}
@@ -306,7 +306,33 @@ body:has(.meeting-shell){height:100dvh;min-height:0;overflow:hidden}
 .room-chat-translation-state.failed{color:#f3a5ab}
 .room-chat-load-older{justify-self:center;padding:7px 12px;border:1px solid #30394a;border-radius:20px;background:#151d29;color:#a89cff;font-size:10px}
 .room-chat-load-older:disabled{opacity:.6;cursor:wait}
+.meeting-history{display:grid;gap:14px;margin-top:32px}
+.meeting-history>header,.room-history-view-heading{display:flex;align-items:center;justify-content:space-between;gap:18px}
+.meeting-history>header h3{margin:0;color:#e8ebf3;font:600 16px Manrope,sans-serif}
+.meeting-history>header p,.room-history-view-heading p{margin:5px 0 0;color:#8995a8;font-size:11px;line-height:1.55}
+.meeting-history-list{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+.meeting-history-card{display:grid;gap:10px;padding:15px;border:1px solid #293648;border-radius:10px;background:#0e151f}
+.meeting-history-card-heading{display:flex;align-items:center;justify-content:space-between;gap:10px}
+.meeting-history-card-heading strong{min-width:0;overflow:hidden;color:#e8ebf3;text-overflow:ellipsis;white-space:nowrap;font-size:13px}
+.meeting-history-card>p{margin:0;color:#8995a8;font-size:10px;overflow-wrap:anywhere}
+.meeting-history-card .button{justify-self:start}
+.meeting-history-status{flex:none;color:#b9a2a3;font-size:10px}
+.meeting-history-status.active{color:#7edab2}
+.room-history-empty{margin:0;padding:16px;border:1px dashed #303b4c;border-radius:9px;color:#8995a8;font-size:12px;text-align:center}
+.room-history-view{max-width:980px}
+.room-history-view-heading{align-items:flex-start}
+.room-history-view-heading h2{margin-bottom:0}
+.room-history-view-heading .button{flex:none}
+.room-history-messages{display:grid;gap:10px;margin-top:18px}
+.room-history-messages>.button{justify-self:center}
+.room-history-message{padding:12px 14px;border:1px solid #293648;border-radius:9px;background:#0e151f}
+.room-history-message header{display:flex;justify-content:space-between;gap:12px;color:#8995a8;font-size:10px}
+.room-history-message p{margin:10px 0 0;color:#e1e6ef;font-size:12px;line-height:1.55;white-space:pre-wrap;overflow-wrap:anywhere}
+.room-history-message .room-history-translation{padding-top:9px;border-top:1px solid #263142;color:#c5bfff}
+.room-rename-form{display:grid;gap:10px;padding:12px 0 16px;border-bottom:1px solid #ffffff0f}
+.room-rename-form .field input{width:100%}
 @media(max-width:620px){.room-actions-grid{grid-template-columns:1fr}.room-action-card{padding:16px}}
+@media(max-width:620px){.meeting-history-list{grid-template-columns:1fr}.meeting-history>header,.room-history-view-heading{align-items:flex-start;flex-direction:column}.room-history-view-heading .button{width:100%}}
 .language-preference-backdrop{position:fixed;inset:0;z-index:200;display:grid;place-items:center;padding:20px;background:#05070bd9;backdrop-filter:blur(5px)}
 .language-preference-dialog{display:grid;gap:16px;width:min(100%,440px);padding:24px;border:1px solid #343d51;border-radius:16px;background:linear-gradient(145deg,#151d2a,#101620);box-shadow:0 24px 90px #000b}
 .language-preference-heading{display:flex;align-items:flex-start;justify-content:space-between;gap:12px}

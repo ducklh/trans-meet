@@ -956,6 +956,72 @@ app.post<{ Body: { name?: string; password?: string; lobbyEnabled?: boolean } }>
   return reply.code(201).send({ id: room.id, code: room.code, name: room.name });
 });
 
+app.get("/api/v1/rooms", async (request, reply) => {
+  const user = await requireVerifiedUser(request, reply);
+  if (!user) return;
+  const rooms = await prisma.room.findMany({
+    where: {
+      OR: [
+        { hostId: user.id },
+        {
+          members: {
+            some: {
+              userId: user.id,
+              OR: [
+                { status: "approved", leftAt: null },
+                { status: "left", leftAt: { not: null } }
+              ]
+            }
+          }
+        }
+      ]
+    },
+    orderBy: { createdAt: "desc" },
+    include: {
+      members: {
+        where: { userId: user.id },
+        select: { role: true, status: true },
+        take: 1
+      },
+      chatMessages: {
+        orderBy: { createdAt: "desc" },
+        select: { createdAt: true },
+        take: 1
+      }
+    }
+  });
+  return {
+    rooms: rooms.map((room) => ({
+      id: room.id,
+      code: room.code,
+      name: room.name,
+      role: room.members[0]?.role || "host",
+      status: room.members[0]?.status || "left",
+      locked: room.locked,
+      closedAt: room.closedAt?.toISOString() || null,
+      expiresAt: room.expiresAt.toISOString(),
+      createdAt: room.createdAt.toISOString(),
+      lastMessageAt: room.chatMessages[0]?.createdAt.toISOString() || null
+    }))
+  };
+});
+
+app.patch<{ Params: { id: string }; Body: { name?: string } }>("/api/v1/rooms/:id", async (request, reply) => {
+  const user = await requireVerifiedUser(request, reply);
+  if (!user) return;
+  const name = typeof request.body?.name === "string" ? request.body.name.trim() : "";
+  if (!name || name.length > 100) {
+    return fail(reply, 400, "INVALID_INPUT", "Room name must contain 1-100 characters.");
+  }
+  const updated = await prisma.room.updateMany({
+    where: { id: request.params.id, hostId: user.id },
+    data: { name }
+  });
+  if (!updated.count) return fail(reply, 404, "NOT_FOUND", "Room not found.");
+  await recordAudit("room.renamed", user.id, request.params.id);
+  return { id: request.params.id, name };
+});
+
 app.post<{ Body: { code?: string; password?: string; inviteToken?: string } }>(
   "/api/v1/rooms/join",
   { config: { rateLimit: { max: 10, timeWindow: "15 minutes" } } },
@@ -1000,6 +1066,46 @@ app.post<{ Body: { code?: string; password?: string; inviteToken?: string } }>(
   });
   await recordAudit("room.join_requested", user.id, room.id);
   return reply.code(202).send({ roomId: room.id, status: member.status, message: status === "pending" ? "Waiting for host approval." : "Ready to join." });
+});
+
+app.post<{ Params: { id: string } }>("/api/v1/rooms/:id/rejoin", async (request, reply) => {
+  const user = await requireVerifiedUser(request, reply);
+  if (!user) return;
+  const now = new Date();
+  const room = await prisma.room.findFirst({
+    where: { id: request.params.id, closedAt: null, locked: false, expiresAt: { gt: now } }
+  });
+  if (!room) return fail(reply, 409, "CONFLICT", "This room is no longer available to rejoin.");
+  const membership = await prisma.roomMember.findFirst({
+    where: {
+      roomId: room.id,
+      userId: user.id,
+      role: { not: "host" },
+      status: "left",
+      leftAt: { not: null }
+    }
+  });
+  if (!membership) return fail(reply, 403, "FORBIDDEN", "You cannot rejoin this room.");
+  const status = room.lobbyEnabled ? "pending" : "approved";
+  const updated = await prisma.roomMember.updateMany({
+    where: {
+      id: membership.id,
+      status: "left",
+      leftAt: { not: null },
+      room: { closedAt: null, locked: false, expiresAt: { gt: now } }
+    },
+    data: {
+      status,
+      leftAt: null,
+      joinedAt: now,
+      sttConsent: false,
+      livekitIdentity: `${user.id}:${randomUUID()}`
+    }
+  });
+  if (!updated.count) return fail(reply, 409, "CONFLICT", "Room membership changed. Refresh the room list.");
+  await recordAudit("room.rejoin_requested", user.id, room.id);
+  await redis.publish(`room:${room.id}:events`, JSON.stringify({ type: "lobby-updated" }));
+  return { roomId: room.id, status, message: status === "pending" ? "Waiting for host approval." : "Ready to rejoin." };
 });
 
 app.get<{ Params: { id: string } }>("/api/v1/rooms/:id/membership", async (request, reply) => {
@@ -1131,8 +1237,12 @@ app.post<{ Params: { id: string } }>("/api/v1/rooms/:id/leave", async (request, 
   });
   if (!member) return fail(reply, 404, "NOT_FOUND", "Room membership not found.");
   if (member.role === "host") return fail(reply, 409, "CONFLICT", "The host must end the room instead of leaving it.");
-  await prisma.roomMember.update({ where: { id: member.id }, data: { leftAt: new Date(), status: "left", sttConsent: false } });
-  await recordAudit("room.member_left", user.id, request.params.id);
+  const leftAt = new Date();
+  await prisma.roomMember.update({
+    where: { id: member.id },
+    data: { leftAt, status: member.status === "pending" ? "rejected" : "left", sttConsent: false }
+  });
+  await recordAudit(member.status === "pending" ? "room.member_rejected" : "room.member_left", user.id, request.params.id);
   await disconnectLiveKitIdentity(request.params.id, member.livekitIdentity);
   await redis.publish(`room:${request.params.id}:events`, JSON.stringify({ type: "member-left", userId: user.id }));
   return { ok: true };
@@ -1171,7 +1281,14 @@ app.post<{ Params: { id: string } }>("/api/v1/rooms/:id/close", async (request, 
   await recordAudit("room.closed", user.id, room.id);
   await prisma.roomInvite.updateMany({ where: { roomId: room.id, revokedAt: null }, data: { revokedAt: new Date() } });
   const members = await prisma.roomMember.findMany({ where: { roomId: room.id, leftAt: null } });
-  await prisma.roomMember.updateMany({ where: { roomId: room.id, leftAt: null }, data: { status: "left", leftAt: new Date(), sttConsent: false } });
+  await prisma.roomMember.updateMany({
+    where: { roomId: room.id, leftAt: null, status: "pending" },
+    data: { status: "rejected", leftAt: new Date(), sttConsent: false }
+  });
+  await prisma.roomMember.updateMany({
+    where: { roomId: room.id, leftAt: null, status: "approved" },
+    data: { status: "left", leftAt: new Date(), sttConsent: false }
+  });
   await Promise.all([
     ...members.map((member) => disconnectLiveKitIdentity(room.id, member.livekitIdentity)),
     ...(room.realtimeDispatchId
@@ -1472,12 +1589,13 @@ app.get<{ Params: { id: string }; Querystring: { before?: string } }>("/api/v1/r
     where: {
       roomId: request.params.id,
       userId: user.id,
-      status: "approved",
-      leftAt: null,
-      room: { closedAt: null, expiresAt: { gt: new Date() } }
+      OR: [
+        { status: "approved", leftAt: null },
+        { status: "left", leftAt: { not: null } }
+      ]
     }
   });
-  if (!member) return fail(reply, 403, "FORBIDDEN", "You are not an active room member.");
+  if (!member) return fail(reply, 403, "FORBIDDEN", "You are not allowed to view this room history.");
   const before = request.query.before;
   if (before !== undefined && (
     typeof before !== "string" ||
@@ -1679,6 +1797,12 @@ await app.register(async (instance) => {
       if (!member) return close();
       subscriber = redis.duplicate();
       subscriber.on("message", async (_channel, rawEvent) => {
+        let event: { type?: string; targetLanguage?: string; recipientId?: string; userId?: string };
+        try {
+          event = JSON.parse(rawEvent) as typeof event;
+        } catch {
+          return;
+        }
         const [currentSession, currentMember] = await Promise.all([
           prisma.session.findFirst({
             where: { id: session.id, revokedAt: null, expiresAt: { gt: new Date() }, idleExpires: { gt: new Date() } }
@@ -1687,22 +1811,29 @@ await app.register(async (instance) => {
             where: { roomId, userId: session.userId, status: "approved", leftAt: null, room: { closedAt: null } }
           })
         ]);
-        if (!currentSession || !currentMember) return close();
-        try {
-          const event = JSON.parse(rawEvent) as { type?: string; targetLanguage?: string; recipientId?: string };
-          if (
-            event.type === "caption" &&
-            (!currentMember.receiveCaptions ||
-              event.targetLanguage !== (currentMember.sourceLanguage || currentMember.targetLanguage))
-          ) return;
-          if (
-            event.type === "chat-message" &&
-            (event.recipientId !== session.userId ||
-              event.targetLanguage !== (currentMember.sourceLanguage || currentMember.targetLanguage))
-          ) return;
-        } catch {
-          return;
+        if (!currentSession) return close();
+        if (
+          event.type === "member-removed" &&
+          event.userId === session.userId
+        ) {
+          if (socket.readyState === 1) socket.send(JSON.stringify({ type: "member-kicked" }));
+          return close();
         }
+        if (event.type === "room-closed") {
+          if (socket.readyState === 1) socket.send(JSON.stringify({ type: "room-closed" }));
+          return close();
+        }
+        if (!currentMember) return close();
+        if (
+          event.type === "caption" &&
+          (!currentMember.receiveCaptions ||
+            event.targetLanguage !== (currentMember.sourceLanguage || currentMember.targetLanguage))
+        ) return;
+        if (
+          event.type === "chat-message" &&
+          (event.recipientId !== session.userId ||
+            event.targetLanguage !== (currentMember.sourceLanguage || currentMember.targetLanguage))
+        ) return;
         if (socket.readyState === 1) socket.send(rawEvent);
       });
       await subscriber.subscribe(`room:${roomId}:events`);
