@@ -12,6 +12,7 @@ model User {
   email         String      @unique
   passwordHash  String
   emailVerified Boolean     @default(false)
+  preferredLanguage String?
   createdAt     DateTime    @default(now())
   updatedAt     DateTime    @updatedAt
   sessions      Session[]
@@ -83,6 +84,7 @@ model RoomMember {
   receiveCaptions   Boolean  @default(false)
   sourceLanguage    String?
   targetLanguage    String   @default("en")
+  languagePreferencesSet Boolean @default(false)
   livekitIdentity   String   @unique
   joinedAt          DateTime @default(now())
   leftAt            DateTime?

@@ -30,6 +30,9 @@ const MAX_ROOM_CHAT_CHARS = 2000;
 const supportedLanguageCodes = new Set<string>(
   supportedSourceLanguages.filter((language) => language.code !== "auto").map((language) => language.code)
 );
+function defaultTargetLanguage(sourceLanguage: string): string {
+  return sourceLanguage === "vi" ? "ja" : "vi";
+}
 
 declare module "fastify" {
   interface FastifyRequest {
@@ -445,12 +448,44 @@ app.post<{ Body: { email?: string; password?: string } }>(
   }
   const { csrfToken } = await createSession(user.id, reply);
   await recordAudit("auth.login", user.id);
-  return { user: { id: user.id, email: user.email, emailVerified: user.emailVerified }, csrfToken };
+  return {
+    user: {
+      id: user.id,
+      email: user.email,
+      emailVerified: user.emailVerified,
+      preferredLanguage: user.preferredLanguage
+    },
+    csrfToken
+  };
 });
 
 app.get("/api/v1/auth/me", async (request, reply) => {
   const user = await requireUser(request, reply);
-  return user ? { user: { id: user.id, email: user.email, emailVerified: user.emailVerified } } : undefined;
+  return user
+    ? {
+      user: {
+        id: user.id,
+        email: user.email,
+        emailVerified: user.emailVerified,
+        preferredLanguage: user.preferredLanguage
+      }
+    }
+    : undefined;
+});
+
+app.patch<{ Body: { preferredLanguage?: string } }>("/api/v1/auth/preferences", async (request, reply) => {
+  const user = await requireUser(request, reply);
+  if (!user) return;
+  const preferredLanguage = request.body?.preferredLanguage;
+  if (typeof preferredLanguage !== "string" || !supportedLanguageCodes.has(preferredLanguage)) {
+    return fail(reply, 400, "INVALID_INPUT", "Choose a supported default language.");
+  }
+  const updated = await prisma.user.update({
+    where: { id: user.id },
+    data: { preferredLanguage }
+  });
+  await recordAudit("user.language_preference_updated", user.id);
+  return { preferredLanguage: updated.preferredLanguage };
 });
 
 app.get("/api/v1/auth/sessions", async (request, reply) => {
@@ -909,6 +944,9 @@ app.post<{ Body: { name?: string; password?: string; lobbyEnabled?: boolean } }>
           userId: user.id,
           role: "host",
           status: "approved",
+          sourceLanguage: user.preferredLanguage,
+          targetLanguage: user.preferredLanguage ? defaultTargetLanguage(user.preferredLanguage) : "en",
+          languagePreferencesSet: Boolean(user.preferredLanguage),
           livekitIdentity: `${user.id}:${randomUUID()}`
         }
       }
@@ -954,6 +992,9 @@ app.post<{ Body: { code?: string; password?: string; inviteToken?: string } }>(
       userId: user.id,
       role: "participant",
       status,
+      sourceLanguage: user.preferredLanguage,
+      targetLanguage: user.preferredLanguage ? defaultTargetLanguage(user.preferredLanguage) : "en",
+      languagePreferencesSet: Boolean(user.preferredLanguage),
       livekitIdentity: `${user.id}:${randomUUID()}`
     }
   });
@@ -1262,7 +1303,10 @@ app.patch<{ Params: { id: string }; Body: { sttConsent?: boolean; receiveCaption
       ...(body.sourceLanguage !== undefined
         ? { sourceLanguage: body.sourceLanguage === "auto" ? null : body.sourceLanguage }
         : {}),
-      ...(body.targetLanguage ? { targetLanguage: body.targetLanguage } : {})
+      ...(body.targetLanguage ? { targetLanguage: body.targetLanguage } : {}),
+      ...(body.sourceLanguage !== undefined || body.targetLanguage !== undefined
+        ? { languagePreferencesSet: true }
+        : {})
     }
   });
   await recordAudit("room.preferences_updated", user.id, member.id);
@@ -1545,11 +1589,22 @@ await app.register(async (instance) => {
     const user = await requireUser(request, reply);
     if (!user) return;
     const params = request.params as { id: string };
-    const member = await prisma.roomMember.findFirst({
+    let member = await prisma.roomMember.findFirst({
       where: { roomId: params.id, userId: user.id, status: "approved", leftAt: null },
-      include: { room: true }
+      include: { room: true, user: { select: { preferredLanguage: true } } }
     });
     if (!member) return fail(reply, 403, "FORBIDDEN", "You are not an active room member.");
+    if (!member.languagePreferencesSet && member.user.preferredLanguage) {
+      member = await prisma.roomMember.update({
+        where: { id: member.id },
+        data: {
+          sourceLanguage: member.user.preferredLanguage,
+          targetLanguage: defaultTargetLanguage(member.user.preferredLanguage),
+          languagePreferencesSet: true
+        },
+        include: { room: true, user: { select: { preferredLanguage: true } } }
+      });
+    }
     return {
       id: member.room.id,
       code: member.room.code,
@@ -1562,6 +1617,8 @@ await app.register(async (instance) => {
       receiveCaptions: member.receiveCaptions,
       sourceLanguage: member.sourceLanguage,
       targetLanguage: member.targetLanguage,
+      languagePreferencesSet: member.languagePreferencesSet,
+      preferredLanguage: member.user.preferredLanguage,
       members: await prisma.roomMember.findMany({
         where: { roomId: member.roomId, status: "approved", leftAt: null },
         select: {

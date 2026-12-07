@@ -11,7 +11,7 @@ const ACTIVE_ROOM_SESSION_KEY = "trans-meet.active-room-id";
 const ROOM_ID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const VOICE_SEND_IDLE_MS = 2000;
 
-type User = { id: string; email: string; emailVerified: boolean };
+type User = { id: string; email: string; emailVerified: boolean; preferredLanguage?: string | null };
 type RoomInfo = { id: string; code: string; name: string; realtimeEnabled?: boolean };
 type RoomCaption = {
   speakerId: string;
@@ -235,6 +235,10 @@ function App() {
   const [receiveCaptions, setReceiveCaptions] = useState(false);
   const [meetingSourceLanguage, setMeetingSourceLanguage] = useState("auto");
   const [meetingTargetLanguage, setMeetingTargetLanguage] = useState("en");
+  const [languagePreferenceDialogOpen, setLanguagePreferenceDialogOpen] = useState(false);
+  const [languagePreferenceDraft, setLanguagePreferenceDraft] = useState("");
+  const [languagePreferenceSaving, setLanguagePreferenceSaving] = useState(false);
+  const [pendingLanguageRoomId, setPendingLanguageRoomId] = useState<string | null>(null);
   const [roomCaptions, setRoomCaptions] = useState<RoomCaption[]>([]);
   const [roomChat, setRoomChat] = useState<RoomChatMessage[]>([]);
   const [roomChatHasMore, setRoomChatHasMore] = useState(false);
@@ -803,9 +807,22 @@ function App() {
         receiveCaptions: boolean;
         sourceLanguage: string | null;
         targetLanguage: string;
+        languagePreferencesSet: boolean;
+        preferredLanguage: string | null;
         realtimeAvailable: boolean;
         members: Array<{ userId: string; role: string; sttConsent: boolean; receiveCaptions: boolean; targetLanguage: string }>;
       }>(`/rooms/${roomId}`);
+      if (!roomDetails.preferredLanguage && !roomDetails.languagePreferencesSet) {
+        const browserLanguage = navigator.language.toLowerCase();
+        const detectedLanguage = sourceLanguages.find((language) =>
+          language.code.toLowerCase() === browserLanguage ||
+          language.code.toLowerCase() === browserLanguage.split("-")[0]
+        );
+        setPendingLanguageRoomId(roomId);
+        setLanguagePreferenceDraft(detectedLanguage?.code || "vi");
+        setLanguagePreferenceDialogOpen(true);
+        return;
+      }
       const history = await request<{ messages: RoomChatMessage[]; hasMore: boolean }>(`/rooms/${roomDetails.id}/chat`);
       setRoom({
         id: roomDetails.id,
@@ -1142,6 +1159,37 @@ function App() {
     }
   }
 
+  function openLanguagePreferenceDialog() {
+    const browserLanguage = navigator.language.toLowerCase();
+    const detectedLanguage = sourceLanguages.find((language) =>
+      language.code.toLowerCase() === browserLanguage ||
+      language.code.toLowerCase() === browserLanguage.split("-")[0]
+    );
+    setLanguagePreferenceDraft(user?.preferredLanguage || detectedLanguage?.code || "vi");
+    setLanguagePreferenceDialogOpen(true);
+  }
+
+  async function saveLanguagePreference() {
+    if (languagePreferenceSaving || !languagePreferenceDraft) return;
+    setLanguagePreferenceSaving(true);
+    try {
+      const result = await request<{ preferredLanguage: string }>("/auth/preferences", {
+        method: "PATCH",
+        body: JSON.stringify({ preferredLanguage: languagePreferenceDraft })
+      });
+      setUser((current) => current ? { ...current, preferredLanguage: result.preferredLanguage } : current);
+      setLanguagePreferenceDialogOpen(false);
+      setMessage("Đã lưu ngôn ngữ mặc định của bạn.");
+      const pendingRoomId = pendingLanguageRoomId;
+      setPendingLanguageRoomId(null);
+      if (pendingRoomId) await enterRoom(pendingRoomId);
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : "Không thể lưu ngôn ngữ mặc định.");
+    } finally {
+      setLanguagePreferenceSaving(false);
+    }
+  }
+
   async function updateRoomPreferences(changes: {
     sttConsent?: boolean;
     receiveCaptions?: boolean;
@@ -1427,9 +1475,47 @@ function App() {
         <button className={page === "history" ? "nav-item active" : "nav-item"} onClick={() => setPage("history")}>◷ <span>Lịch sử</span></button>
         <button className={page === "meeting" || page === "rooms" ? "nav-item active" : "nav-item"} onClick={() => setPage("rooms")}>◉ <span>Phòng họp</span></button>
         <div className="sidebar-spacer" />
+        <button className="nav-item" onClick={openLanguagePreferenceDialog}>文 <span>Ngôn ngữ mặc định</span></button>
         <button className={page === "settings" ? "nav-item active" : "nav-item"} onClick={() => setPage("settings")}>⚙ <span>Tài khoản &amp; bảo mật</span></button>
         <div className="profile"><div className="avatar">{user.email.slice(0, 1).toUpperCase()}</div><div className="profile-meta"><strong>{user.email}</strong><small>{user.emailVerified ? "Tài khoản đã xác minh" : "Chưa xác minh email"}</small></div><button className="icon-button" title="Đăng xuất" onClick={() => void logout()}>↪</button></div>
       </aside>
+      {languagePreferenceDialogOpen && <div
+        className="language-preference-backdrop"
+        role="presentation"
+        onMouseDown={(event) => {
+          if (event.target === event.currentTarget && !pendingLanguageRoomId) setLanguagePreferenceDialogOpen(false);
+        }}
+      >
+        <section className="language-preference-dialog" role="dialog" aria-modal="true" aria-labelledby="language-preference-title">
+          <div className="language-preference-heading">
+            <div><span className="section-kicker">TÙY CHỌN CUỘC HỌP</span><h2 id="language-preference-title">Ngôn ngữ của tôi</h2></div>
+            {!pendingLanguageRoomId && <button type="button" className="toolbar-icon-button" aria-label="Đóng" onClick={() => setLanguagePreferenceDialogOpen(false)}>×</button>}
+          </div>
+          <p>{pendingLanguageRoomId
+            ? "Chọn ngôn ngữ bạn thường dùng. Lựa chọn này sẽ được lưu vào tài khoản và dùng làm mặc định cho các phòng mới."
+            : "Ngôn ngữ này được lưu vào tài khoản và dùng làm mặc định cho các phòng mới. Lựa chọn riêng của từng phòng vẫn được giữ nguyên."}</p>
+          <label className="field">Ngôn ngữ tôi sử dụng
+            <select
+              value={languagePreferenceDraft}
+              onChange={(event) => setLanguagePreferenceDraft(event.target.value)}
+              disabled={sourceLanguages.length === 0 || languagePreferenceSaving}
+            >
+              {sourceLanguages.filter((language) => language.code !== "auto").map((language) =>
+                <option key={language.code} value={language.code}>{language.name}</option>
+              )}
+            </select>
+          </label>
+          <div className="language-preference-direction">
+            {languagePreferenceDraft === "vi" ? "Mặc định bản dịch: Tiếng Việt → Tiếng Nhật" : `Mặc định bản dịch: ${sourceLanguages.find((language) => language.code === languagePreferenceDraft)?.name || languagePreferenceDraft.toUpperCase()} → Tiếng Việt`}
+          </div>
+          <div className="language-preference-actions">
+            {!pendingLanguageRoomId && <button type="button" className="button secondary" onClick={() => setLanguagePreferenceDialogOpen(false)}>Hủy</button>}
+            <button type="button" className="button primary" disabled={!languagePreferenceDraft || sourceLanguages.length === 0 || languagePreferenceSaving} onClick={() => void saveLanguagePreference()}>
+              {languagePreferenceSaving ? "Đang lưu…" : pendingLanguageRoomId ? "Lưu và vào phòng" : "Lưu ngôn ngữ"}
+            </button>
+          </div>
+        </section>
+      </div>}
       <main className={page === "meeting" ? "main meeting-main" : "main"}>
         <header className="topbar"><div><span className="eyebrow">TRANS MEET / WORKSPACE</span><h1>{page === "translate" ? "Dịch tin nhắn" : page === "documents" ? "Dịch tài liệu" : page === "history" ? "Lịch sử dịch" : page === "settings" ? "Tài khoản & bảo mật" : page === "meeting" ? "Phòng họp" : "Cuộc họp"}</h1></div><div className="secure-pill"><span /> Phiên được bảo vệ</div></header>
         {message && <div className="notice" role="status">{message}</div>}
