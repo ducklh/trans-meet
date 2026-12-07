@@ -22,6 +22,7 @@ import { AccessToken, AgentDispatchClient, RoomServiceClient, ServerError } from
 import { Queue } from "bullmq";
 import { Redis } from "ioredis";
 import nodemailer from "nodemailer";
+import { passwordResetEmail, verificationEmail } from "./mail-template.js";
 import { MAX_TRANSLATION_CHARS, supportedSourceLanguages } from "@trans-meet/shared";
 import { getTranslationProvider, ProviderError, translateWithProtections } from "@trans-meet/translation-provider";
 import { getRoomChatTranslationPlan, translateRoomChatMessage } from "./room-chat.js";
@@ -88,7 +89,8 @@ if (process.env.NODE_ENV === "production") {
     "LIVEKIT_URL",
     "LIVEKIT_API_KEY",
     "LIVEKIT_API_SECRET",
-    "SMTP_HOST"
+    "SMTP_HOST",
+    "INTERNAL_API_TOKEN"
   ];
   const missing = requiredProductionConfig.filter((key) => !process.env[key]?.trim());
   const placeholders = ["local-only", "localhost", "devkey", "secret"];
@@ -374,6 +376,43 @@ app.get("/health/ready", async (_request, reply) => {
   }
 });
 
+app.get<{ Params: { id: string } }>(
+  "/api/v1/internal/agent/rooms/:id",
+  { config: { rateLimit: { max: 600, timeWindow: "1 minute" } } },
+  async (request, reply) => {
+    const expectedToken = process.env.INTERNAL_API_TOKEN || "";
+    const providedToken = request.headers["x-internal-token"];
+    if (!expectedToken) return fail(reply, 503, "PROVIDER_NOT_CONFIGURED", "Internal agent access is not configured.");
+    if (typeof providedToken !== "string" || !secureEqual(expectedToken, providedToken)) {
+      return fail(reply, 401, "UNAUTHORIZED", "Internal authentication is required.");
+    }
+    const room = await prisma.room.findUnique({
+      where: { id: request.params.id },
+      select: {
+        realtimeEnabled: true,
+        closedAt: true,
+        expiresAt: true,
+        members: {
+          where: { status: "approved", leftAt: null },
+          select: {
+            livekitIdentity: true,
+            userId: true,
+            sttConsent: true,
+            receiveCaptions: true,
+            sourceLanguage: true,
+            targetLanguage: true
+          }
+        }
+      }
+    });
+    if (!room) return { active: false, members: [] };
+    return {
+      active: room.realtimeEnabled && !room.closedAt && room.expiresAt > new Date(),
+      members: room.members
+    };
+  }
+);
+
 app.get("/api/v1/auth/csrf", async (request, reply) => {
   const session = await getSession(request);
   if (!session) return fail(reply, 401, "UNAUTHORIZED", "Please sign in.");
@@ -425,11 +464,13 @@ app.post<{ Body: { email?: string; password?: string } }>(
     secure: false,
     ...(process.env.SMTP_USER ? { auth: { user: process.env.SMTP_USER, pass: process.env.SMTP_PASSWORD } } : {})
   });
+  const verificationUrl = `${appOrigin}/verify-email#token=${encodeURIComponent(rawToken)}`;
   await transporter.sendMail({
     from: "Trans Meet <noreply@trans-meet.local>",
     to: email,
-    subject: "Verify your Trans Meet account",
-    text: `Open ${appOrigin}/verify-email#token=${encodeURIComponent(rawToken)} to verify your account.`
+    subject: "Xác minh tài khoản Trans Meet",
+    text: `Mở ${verificationUrl} để xác minh tài khoản. Liên kết có hiệu lực trong 24 giờ.`,
+    html: verificationEmail(verificationUrl)
   });
   return reply.code(202).send({ message: "If registration is available, a verification email has been sent." });
 });
@@ -567,11 +608,13 @@ app.post<{ Body: { email?: string } }>(
       secure: false,
       ...(process.env.SMTP_USER ? { auth: { user: process.env.SMTP_USER, pass: process.env.SMTP_PASSWORD } } : {})
     });
+    const resetUrl = `${appOrigin}/reset-password#token=${encodeURIComponent(rawToken)}`;
     await transporter.sendMail({
       from: "Trans Meet <noreply@trans-meet.local>",
       to: email,
-      subject: "Reset your Trans Meet password",
-      text: `Open ${appOrigin}/reset-password#token=${encodeURIComponent(rawToken)} to reset your password.`
+      subject: "Đặt lại mật khẩu Trans Meet",
+      text: `Mở ${resetUrl} để đặt lại mật khẩu. Liên kết có hiệu lực trong 30 phút.`,
+      html: passwordResetEmail(resetUrl)
     });
   }
   return reply.send({ message: "If the account exists, recovery instructions have been sent." });

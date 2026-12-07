@@ -15,19 +15,43 @@ import {
   type RemoteTrackPublication,
   type Room
 } from "@livekit/rtc-node";
-import { PrismaClient } from "@prisma/client";
 import { Redis } from "ioredis";
 import { getTranslationProvider, ProviderError } from "@trans-meet/translation-provider";
 import { translateCaption } from "./captions.js";
 import { fileURLToPath } from "node:url";
 
-const prisma = new PrismaClient();
 const redis = new Redis(process.env.REDIS_URL || "redis://localhost:6379", {
   maxRetriesPerRequest: null,
   enableReadyCheck: false
 });
 const agentName = process.env.LIVEKIT_AGENT_NAME || "transmeet-captions";
 const sttModel = process.env.GEMINI_STT_MODEL || "gemini-3.5-transcribe-live";
+const apiInternalUrl = (process.env.API_INTERNAL_URL || "http://api:4000").replace(/\/$/, "");
+const internalApiToken = process.env.INTERNAL_API_TOKEN || "";
+
+type AgentMemberState = {
+  livekitIdentity: string;
+  userId: string;
+  sttConsent: boolean;
+  receiveCaptions: boolean;
+  sourceLanguage: string | null;
+  targetLanguage: string;
+};
+
+type AgentRoomState = {
+  active: boolean;
+  members: AgentMemberState[];
+};
+
+async function getRoomState(roomId: string): Promise<AgentRoomState> {
+  if (!internalApiToken) throw new Error("INTERNAL_API_TOKEN is required to read room state.");
+  const response = await fetch(
+    `${apiInternalUrl}/api/v1/internal/agent/rooms/${encodeURIComponent(roomId)}`,
+    { headers: { "X-Internal-Token": internalApiToken } }
+  );
+  if (!response.ok) throw new Error(`Room state request failed with status ${response.status}.`);
+  return await response.json() as AgentRoomState;
+}
 
 function getMicrophonePublication(room: Room, identity: string): RemoteTrackPublication | undefined {
   const participant = room.remoteParticipants.get(identity);
@@ -48,22 +72,10 @@ async function publishCaptionError(roomId: string, code: string): Promise<void> 
 }
 
 async function translateAndPublish(roomId: string, livekitIdentity: string, transcript: string): Promise<void> {
-  const speaker = await prisma.roomMember.findFirst({
-    where: {
-      roomId,
-      livekitIdentity,
-      status: "approved",
-      leftAt: null,
-      sttConsent: true,
-      room: { realtimeEnabled: true, closedAt: null, expiresAt: { gt: new Date() } }
-    },
-    select: { userId: true, sourceLanguage: true }
-  });
-  if (!speaker || !transcript.trim()) return;
-  const recipients = await prisma.roomMember.findMany({
-    where: { roomId, status: "approved", leftAt: null, receiveCaptions: true },
-    select: { sourceLanguage: true, targetLanguage: true }
-  });
+  const state = await getRoomState(roomId);
+  const speaker = state.members.find(member => member.livekitIdentity === livekitIdentity && member.sttConsent);
+  if (!state.active || !speaker || !transcript.trim()) return;
+  const recipients = state.members.filter(member => member.receiveCaptions);
   const events = await translateCaption({
     speakerId: speaker.userId,
     text: transcript,
@@ -71,29 +83,13 @@ async function translateAndPublish(roomId: string, livekitIdentity: string, tran
     targetLanguages: recipients.map((recipient) => recipient.sourceLanguage || recipient.targetLanguage)
   }, getTranslationProvider());
   for (const event of events) {
-    const speakerStillConsenting = await prisma.roomMember.count({
-      where: {
-        roomId,
-        livekitIdentity,
-        status: "approved",
-        leftAt: null,
-        sttConsent: true,
-        room: { realtimeEnabled: true, closedAt: null, expiresAt: { gt: new Date() } }
-      }
-    });
+    const current = await getRoomState(roomId);
+    const speakerStillConsenting = current.active && current.members.some(
+      member => member.livekitIdentity === livekitIdentity && member.sttConsent
+    );
     if (!speakerStillConsenting) return;
-    const stillReceiving = await prisma.roomMember.count({
-      where: {
-        roomId,
-        status: "approved",
-        leftAt: null,
-        receiveCaptions: true,
-        OR: [
-          { sourceLanguage: event.targetLanguage },
-          { sourceLanguage: null, targetLanguage: event.targetLanguage }
-        ]
-      }
-    });
+    const stillReceiving = current.members.some(member => member.receiveCaptions
+      && (member.sourceLanguage || member.targetLanguage) === event.targetLanguage);
     if (stillReceiving) {
       await redis.publish(`room:${roomId}:events`, JSON.stringify(event));
     }
@@ -180,20 +176,13 @@ async function runAgent(ctx: JobContext): Promise<void> {
     if (reconciling) return;
     reconciling = true;
     try {
-      const room = await prisma.room.findUnique({
-        where: { id: roomId },
-        include: {
-          members: {
-            where: { status: "approved", leftAt: null, sttConsent: true },
-            select: { livekitIdentity: true }
-          }
-        }
-      });
+      const state = await getRoomState(roomId);
       const activeIdentities = new Set(
-        room?.realtimeEnabled && !room.closedAt
-          ? room.members
-              .map((member) => member.livekitIdentity)
-              .filter((identity) => ctx.room.remoteParticipants.has(identity))
+        state.active
+          ? state.members
+              .filter(member => member.sttConsent)
+              .map(member => member.livekitIdentity)
+              .filter(identity => ctx.room.remoteParticipants.has(identity))
           : []
       );
       const activePublications = new Map(

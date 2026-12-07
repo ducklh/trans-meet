@@ -1,0 +1,84 @@
+server:
+  address: 0.0.0.0
+  port: ${PORT:4000}
+  max-http-request-header-size: 16KB
+  servlet:
+    session:
+      timeout: 0
+spring:
+  application:
+    name: trans-meet-api
+  datasource:
+    url: ${SPRING_DATASOURCE_URL:jdbc:postgresql://localhost:5432/transmeet}
+    username: ${SPRING_DATASOURCE_USERNAME:transmeet}
+    password: ${SPRING_DATASOURCE_PASSWORD:local-only-db-password}
+    hikari:
+      maximum-pool-size: ${DB_POOL_SIZE:20}
+  jpa:
+    open-in-view: false
+    hibernate:
+      ddl-auto: validate
+    properties:
+      hibernate:
+        physical_naming_strategy: org.hibernate.boot.model.naming.PhysicalNamingStrategyStandardImpl
+        globally_quoted_identifiers: true
+  flyway:
+    enabled: true
+    baseline-on-migrate: true
+    baseline-version: 20261207000000
+    baseline-description: existing-prisma-schema
+    locations: classpath:db/migration
+  data:
+    redis:
+      url: ${REDIS_URL:redis://localhost:6379}
+  servlet:
+    multipart:
+      max-file-size: 20MB
+      max-request-size: 30MB
+  mail:
+    host: ${SMTP_HOST:localhost}
+    port: ${SMTP_PORT:1025}
+    username: ${SMTP_USER:}
+    password: ${SMTP_PASSWORD:}
+    properties:
+      mail.smtp.auth: ${SMTP_AUTH:false}
+      mail.smtp.starttls.enable: ${SMTP_STARTTLS:false}
+logging:
+  level:
+    root: INFO
+    org.springframework.web: INFO
+transmeet:
+  app-base-url: ${APP_BASE_URL:http://localhost:3000}
+  cookie-secure: ${COOKIE_SECURE:false}
+  cookie-name: ${SESSION_COOKIE_NAME:transmeet}
+  session-hours: 12
+  idle-hours: 2
+  minio:
+    endpoint: ${MINIO_ENDPOINT:http://localhost:9000}
+    public-endpoint: ${MINIO_PUBLIC_ENDPOINT:http://localhost:9000}
+    access-key: ${MINIO_ACCESS_KEY:local-minio-access}
+    secret-key: ${MINIO_SECRET_KEY:local-only-minio-secret}
+    bucket: ${MINIO_BUCKET:trans-meet}
+  livekit:
+    internal-url: ${LIVEKIT_INTERNAL_URL:http://localhost:7880}
+    public-url: ${LIVEKIT_URL:ws://localhost:7880}
+    api-key: ${LIVEKIT_API_KEY:devkey}
+    api-secret: ${LIVEKIT_API_SECRET:secret}
+    agent-name: ${LIVEKIT_AGENT_NAME:transmeet-captions}
+  documents:
+    parser-url: ${PARSER_URL:http://document-parser:4100}
+    clamav-host: ${CLAMAV_HOST:clamav}
+    clamav-port: ${CLAMAV_PORT:3310}
+    queue-concurrency: ${DOCUMENT_QUEUE_CONCURRENCY:2}
+  translation:
+    provider: ${TRANSLATION_PROVIDER:gemini}
+    glossary: ${TRANSLATION_GLOSSARY:[]}
+    gemini-api-key: ${GEMINI_API_KEY:}
+    gemini-model: ${GEMINI_MODEL:gemini-3.5-flash-lite}
+    google-api-key: ${GOOGLE_TRANSLATE_API_KEY:}
+    google-model: ${GOOGLE_TRANSLATE_MODEL:v2}
+    max-input-characters: 20000
+  codespaces:
+    name: ${CODESPACE_NAME:}
+    domain: ${GITHUB_CODESPACES_PORT_FORWARDING_DOMAIN:}
+  internal-token: ${INTERNAL_API_TOKEN:}
