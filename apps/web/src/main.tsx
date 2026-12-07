@@ -131,11 +131,13 @@ function MeetingMediaControls({
   onCameraChange,
   onChat,
   onLeave,
+  onMicrophoneError,
   onMicrophoneChange
 }: {
   onCameraChange: (enabled: boolean) => void;
   onChat: () => void;
   onLeave: () => void;
+  onMicrophoneError: (error: Error) => void;
   onMicrophoneChange: (enabled: boolean) => void;
 }) {
   const [screenShareEnabled, setScreenShareEnabled] = useState(false);
@@ -147,6 +149,7 @@ function MeetingMediaControls({
         showIcon={false}
         className="meeting-call-control"
         onChange={onMicrophoneChange}
+        onDeviceError={onMicrophoneError}
         aria-label="Bật hoặc tắt mic"
         title="Bật hoặc tắt mic"
       >
@@ -1728,6 +1731,7 @@ function App() {
                   <MeetingMediaStage />
                   <MeetingMediaControls
                     onMicrophoneChange={setMicrophoneEnabled}
+                    onMicrophoneError={(error) => setMessage(`Không thể bật mic LiveKit: ${error.message}`)}
                     onCameraChange={setCameraEnabled}
                     onChat={() => {
                       setShowRoomChat(true);
