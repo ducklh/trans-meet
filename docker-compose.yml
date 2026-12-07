@@ -181,7 +181,7 @@ services:
 
   livekit:
     image: livekit/livekit-server:v1.13.11
-    command: ["--dev", "--bind", "0.0.0.0", "--keys", "devkey: secret"]
+    command: ["--bind", "0.0.0.0"]
     environment:
       LIVEKIT_CONFIG: |
         port: 7880
@@ -189,8 +189,9 @@ services:
         rtc:
           tcp_port: 7881
           udp_port: "7882-7883"
-          node_ip: ${LIVEKIT_NODE_IP:-127.0.0.1}
-          use_external_ip: false
+          use_external_ip: true
+        keys:
+          "${LIVEKIT_API_KEY:-devkey}": "${LIVEKIT_API_SECRET:-secret}"
     ports:
       - "7880:7880"
       - "7881:7881"
