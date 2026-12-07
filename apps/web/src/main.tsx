@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
-import { ControlBar, GridLayout, LiveKitRoom, ParticipantTile, RoomAudioRenderer, useTracks } from "@livekit/components-react";
+import { LiveKitRoom, ParticipantTile, RoomAudioRenderer, TrackToggle, useMaybeTrackRefContext, useTracks, type TrackReferenceOrPlaceholder } from "@livekit/components-react";
 import "@livekit/components-styles";
 import { RoomEvent, Track } from "livekit-client";
 import "./style.css";
@@ -53,12 +53,126 @@ function MeetingMediaStage() {
     { source: Track.Source.Camera, withPlaceholder: true },
     { source: Track.Source.ScreenShare, withPlaceholder: false }
   ], { updateOnlyOn: [RoomEvent.ActiveSpeakersChanged], onlySubscribed: false });
+  const [focusedTrackKey, setFocusedTrackKey] = useState<string | null>(null);
+  const focusedTrack = tracks.find((track) => participantTrackKey(track) === focusedTrackKey);
+  const otherTracks = focusedTrack
+    ? tracks.filter((track) => participantTrackKey(track) !== focusedTrackKey)
+    : [];
+
+  useEffect(() => {
+    if (focusedTrackKey && !focusedTrack) setFocusedTrackKey(null);
+  }, [focusedTrack, focusedTrackKey]);
 
   return (
-    <div className="meeting-media-stage">
-      <GridLayout tracks={tracks}><ParticipantTile /></GridLayout>
-      <ControlBar controls={{ microphone: false, camera: false, chat: false, leave: false, settings: false }} />
+    <div className={`meeting-media-stage${focusedTrack ? " has-focus" : ""}`}>
+      {focusedTrack ? <div className="meeting-focused-layout">
+        <MeetingParticipantTile
+          trackRef={focusedTrack}
+          focused
+          onFocus={() => setFocusedTrackKey(null)}
+        />
+        {otherTracks.length > 0 && <div className="meeting-participant-strip" aria-label="Những người tham gia khác">
+          {otherTracks.map((track) =>
+            <MeetingParticipantTile
+              key={participantTrackKey(track)}
+              trackRef={track}
+              onFocus={(selectedTrack) => setFocusedTrackKey(participantTrackKey(selectedTrack))}
+            />
+          )}
+        </div>}
+      </div> : <div className="meeting-participant-grid">
+        {tracks.map((track) =>
+          <MeetingParticipantTile
+            key={participantTrackKey(track)}
+            trackRef={track}
+            onFocus={(selectedTrack) => setFocusedTrackKey(participantTrackKey(selectedTrack))}
+          />
+        )}
+      </div>}
       <RoomAudioRenderer />
+    </div>
+  );
+}
+
+function participantTrackKey(track: TrackReferenceOrPlaceholder) {
+  return `${track.participant.identity}:${track.source}`;
+}
+
+function MeetingParticipantTile({
+  trackRef: explicitTrackRef,
+  focused = false,
+  onFocus
+}: {
+  trackRef?: TrackReferenceOrPlaceholder;
+  focused?: boolean;
+  onFocus: (track: TrackReferenceOrPlaceholder) => void;
+}) {
+  const contextTrackRef = useMaybeTrackRefContext();
+  const trackRef = explicitTrackRef || contextTrackRef;
+  if (!trackRef) return null;
+
+  const participantName = trackRef.participant.name || trackRef.participant.identity;
+  return (
+    <div className="meeting-participant-tile">
+      <ParticipantTile trackRef={trackRef} />
+      <button
+        type="button"
+        className="meeting-participant-focus"
+        aria-label={focused ? `Thu nhỏ ${participantName}` : `Phóng lớn ${participantName}`}
+        title={focused ? "Trở lại chế độ xem lưới" : `Phóng lớn ${participantName}`}
+        aria-pressed={focused}
+        onClick={() => onFocus(trackRef)}
+      >{focused ? "⤢" : "⛶"}</button>
+    </div>
+  );
+}
+
+function MeetingMediaControls({
+  onCameraChange,
+  onChat,
+  onLeave,
+  onMicrophoneChange
+}: {
+  onCameraChange: (enabled: boolean) => void;
+  onChat: () => void;
+  onLeave: () => void;
+  onMicrophoneChange: (enabled: boolean) => void;
+}) {
+  const [screenShareEnabled, setScreenShareEnabled] = useState(false);
+
+  return (
+    <div className="meeting-call-controls" aria-label="Điều khiển cuộc gọi">
+      <TrackToggle
+        source={Track.Source.Microphone}
+        showIcon={false}
+        className="meeting-call-control"
+        onChange={onMicrophoneChange}
+        aria-label="Bật hoặc tắt mic"
+        title="Bật hoặc tắt mic"
+      ><span aria-hidden="true">♩</span><span>Mic</span></TrackToggle>
+      <TrackToggle
+        source={Track.Source.Camera}
+        showIcon={false}
+        className="meeting-call-control"
+        onChange={onCameraChange}
+        aria-label="Bật hoặc tắt camera"
+        title="Bật hoặc tắt camera"
+      ><span aria-hidden="true">▣</span><span>Camera</span></TrackToggle>
+      <TrackToggle
+        source={Track.Source.ScreenShare}
+        captureOptions={{ audio: true, selfBrowserSurface: "include" }}
+        showIcon={false}
+        className="meeting-call-control"
+        onChange={setScreenShareEnabled}
+        aria-label="Chia sẻ màn hình"
+        title={screenShareEnabled ? "Dừng chia sẻ màn hình" : "Chia sẻ màn hình"}
+      ><span aria-hidden="true">⇧</span><span>{screenShareEnabled ? "Dừng" : "Chia sẻ"}</span></TrackToggle>
+      <button type="button" className="meeting-call-control" onClick={onChat} aria-label="Mở chat" title="Mở chat">
+        <span aria-hidden="true">▤</span><span>Chat</span>
+      </button>
+      <button type="button" className="meeting-call-control leave" onClick={onLeave} aria-label="Rời phòng" title="Rời phòng">
+        <span aria-hidden="true">↪</span><span>Rời phòng</span>
+      </button>
     </div>
   );
 }
@@ -136,6 +250,12 @@ function App() {
   const [microphoneEnabled, setMicrophoneEnabled] = useState(false);
   const [cameraEnabled, setCameraEnabled] = useState(false);
   const [mediaConnecting, setMediaConnecting] = useState(false);
+  const [showLiveKit, setShowLiveKit] = useState(true);
+  const [showRoomChat, setShowRoomChat] = useState(true);
+  const [meetingChatWidth, setMeetingChatWidth] = useState(35);
+  const [meetingVideoHeight, setMeetingVideoHeight] = useState(42);
+  const [isNarrowMeetingLayout, setIsNarrowMeetingLayout] = useState(() => window.matchMedia("(max-width: 620px)").matches);
+  const [isResizingMeetingPanels, setIsResizingMeetingPanels] = useState(false);
   const [realtimeAvailable, setRealtimeAvailable] = useState(false);
   const [waitingRoomId, setWaitingRoomId] = useState("");
   const [pendingMembers, setPendingMembers] = useState<Array<{ userId: string; joinedAt: string }>>([]);
@@ -157,6 +277,7 @@ function App() {
   const roomChatFeedRef = useRef<HTMLDivElement | null>(null);
   const chatPrependPositionRef = useRef<{ scrollHeight: number; scrollTop: number } | null>(null);
   const chatComposerRef = useRef<HTMLTextAreaElement | null>(null);
+  const meetingResizeRef = useRef<{ pointerId: number; axis: "x" | "y"; bounds: DOMRect } | null>(null);
   const speechRecognitionRef = useRef<SpeechRecognitionLike | null>(null);
   const voiceTranscriptRef = useRef("");
   const voiceInterimTranscriptRef = useRef("");
@@ -173,6 +294,14 @@ function App() {
   const sessionRestoreStartedRef = useRef(false);
   const chatReconnectTimerRef = useRef<number | undefined>(undefined);
   roomChatStatusRef.current = roomChatStatus;
+
+  useEffect(() => {
+    const mediaQuery = window.matchMedia("(max-width: 620px)");
+    const updateLayout = () => setIsNarrowMeetingLayout(mediaQuery.matches);
+    updateLayout();
+    mediaQuery.addEventListener("change", updateLayout);
+    return () => mediaQuery.removeEventListener("change", updateLayout);
+  }, []);
 
   async function refreshCsrfToken(): Promise<string> {
     if (!csrfRefreshRef.current) {
@@ -949,7 +1078,7 @@ function App() {
     window.speechSynthesis.speak(utterance);
   }
 
-  async function enableRoomMedia(media: "microphone" | "camera") {
+  async function enableRoomMedia() {
     if (!room || mediaConnecting) return;
     setMediaConnecting(true);
     try {
@@ -960,8 +1089,7 @@ function App() {
         setRoomToken(tokenResult.token);
         setRoomUrl(tokenResult.url);
       }
-      if (media === "microphone") setMicrophoneEnabled(true);
-      else setCameraEnabled(true);
+      setCameraEnabled(true);
     } catch (error) {
       setMessage(error instanceof Error ? error.message : "Không thể kết nối âm thanh/video.");
     } finally {
@@ -969,14 +1097,48 @@ function App() {
     }
   }
 
-  function disableRoomMedia(media: "microphone" | "camera") {
-    const nextMicrophone = media === "microphone" ? false : microphoneEnabled;
-    const nextCamera = media === "camera" ? false : cameraEnabled;
-    setMicrophoneEnabled(nextMicrophone);
-    setCameraEnabled(nextCamera);
-    if (!nextMicrophone && !nextCamera) {
-      setRoomToken("");
-      setRoomUrl(LIVEKIT_FALLBACK);
+  function beginMeetingPanelResize(event: React.PointerEvent<HTMLDivElement>) {
+    const container = event.currentTarget.parentElement;
+    if (!container) return;
+    event.preventDefault();
+    meetingResizeRef.current = {
+      pointerId: event.pointerId,
+      axis: isNarrowMeetingLayout ? "y" : "x",
+      bounds: container.getBoundingClientRect()
+    };
+    event.currentTarget.setPointerCapture(event.pointerId);
+    setIsResizingMeetingPanels(true);
+  }
+
+  function moveMeetingPanelResize(event: React.PointerEvent<HTMLDivElement>) {
+    const resize = meetingResizeRef.current;
+    if (!resize || resize.pointerId !== event.pointerId) return;
+    if (resize.axis === "x") {
+      const chatWidth = ((resize.bounds.right - event.clientX) / resize.bounds.width) * 100;
+      setMeetingChatWidth(Math.max(25, Math.min(55, chatWidth)));
+    } else {
+      const videoHeight = ((event.clientY - resize.bounds.top) / resize.bounds.height) * 100;
+      setMeetingVideoHeight(Math.max(30, Math.min(70, videoHeight)));
+    }
+  }
+
+  function endMeetingPanelResize(event: React.PointerEvent<HTMLDivElement>) {
+    if (meetingResizeRef.current?.pointerId !== event.pointerId) return;
+    meetingResizeRef.current = null;
+    if (event.currentTarget.hasPointerCapture(event.pointerId)) {
+      event.currentTarget.releasePointerCapture(event.pointerId);
+    }
+    setIsResizingMeetingPanels(false);
+  }
+
+  function adjustMeetingPanelSize(event: React.KeyboardEvent<HTMLDivElement>) {
+    const { key } = event;
+    if (isNarrowMeetingLayout && (key === "ArrowUp" || key === "ArrowDown")) {
+      event.preventDefault();
+      setMeetingVideoHeight((height) => Math.max(30, Math.min(70, height + (key === "ArrowDown" ? 2 : -2))));
+    } else if (!isNarrowMeetingLayout && (key === "ArrowLeft" || key === "ArrowRight")) {
+      event.preventDefault();
+      setMeetingChatWidth((width) => Math.max(25, Math.min(55, width + (key === "ArrowLeft" ? 2 : -2))));
     }
   }
 
@@ -1341,34 +1503,32 @@ function App() {
                   </select>
                 </label>
               </div>
-              <div className="meeting-media-toggles" aria-label="Điều khiển microphone và camera">
-                <button
-                  type="button"
-                  className={`meeting-media-toggle${microphoneEnabled ? " active" : ""}`}
-                  disabled={mediaConnecting}
-                  onClick={() => microphoneEnabled ? disableRoomMedia("microphone") : void enableRoomMedia("microphone")}
-                  aria-label={microphoneEnabled ? "Tắt mic" : "Bật mic"}
-                  aria-pressed={microphoneEnabled}
-                  title={microphoneEnabled ? "Tắt mic" : "Bật mic"}
-                ><span aria-hidden="true">♩</span><span className="meeting-media-label">Mic</span></button>
-                <button
-                  type="button"
-                  className={`meeting-media-toggle${cameraEnabled ? " active" : ""}`}
-                  disabled={mediaConnecting}
-                  onClick={() => cameraEnabled ? disableRoomMedia("camera") : void enableRoomMedia("camera")}
-                  aria-label={cameraEnabled ? "Tắt camera" : "Bật camera"}
-                  aria-pressed={cameraEnabled}
-                  title={cameraEnabled ? "Tắt camera" : "Bật camera"}
-                ><span aria-hidden="true">▣</span><span className="meeting-media-label">Camera</span></button>
-              </div>
             </div>
             <div className="meeting-actions">
               {isRoomHost && <>
                 <button className="toolbar-icon-button" title="Chia sẻ link mời" aria-label="Chia sẻ link mời" onClick={() => void rotateInvite()}>↗</button>
                 <button className={`toolbar-icon-button${roomLocked ? " active" : ""}`} title={roomLocked ? "Mở khóa phòng" : "Khóa phòng"} aria-label={roomLocked ? "Mở khóa phòng" : "Khóa phòng"} onClick={() => void toggleRoomLock()}>{roomLocked ? "▣" : "▢"}</button>
               </>}
+              <button
+                type="button"
+                className={`toolbar-icon-button meeting-panel-toggle${showLiveKit ? " active" : ""}`}
+                title={showLiveKit ? "Ẩn khung LiveKit" : "Hiện khung LiveKit (cuộc gọi vẫn tiếp tục khi ẩn)"}
+                aria-label={showLiveKit ? "Ẩn khung LiveKit" : "Hiện khung LiveKit"}
+                aria-pressed={showLiveKit}
+                disabled={showLiveKit && !showRoomChat}
+                onClick={() => setShowLiveKit((visible) => !visible)}
+              >▣</button>
+              <button
+                type="button"
+                className={`toolbar-icon-button meeting-panel-toggle${showRoomChat ? " active" : ""}`}
+                title={showRoomChat ? "Ẩn chat" : "Hiện chat"}
+                aria-label={showRoomChat ? "Ẩn chat" : "Hiện chat"}
+                aria-pressed={showRoomChat}
+                disabled={showRoomChat && !showLiveKit}
+                onClick={() => setShowRoomChat((visible) => !visible)}
+              >▤</button>
               <button className="toolbar-icon-button" title="Cài đặt phòng" aria-label="Cài đặt phòng" onClick={() => setRoomSettingsOpen(true)}>⚙</button>
-              <button className="button danger toolbar-end-button" onClick={() => void leaveRoom()}>{isRoomHost ? "Kết thúc" : "Rời phòng"}</button>
+              {(!roomToken || !showLiveKit) && <button className="button danger toolbar-end-button" onClick={() => void leaveRoom()}>{isRoomHost ? "Kết thúc" : "Rời phòng"}</button>}
             </div>
           </div>
           {isRoomHost && pendingMembers.length > 0 && !roomSettingsOpen && <aside className="lobby-request-popup" role="region" aria-label="Yêu cầu tham gia phòng" aria-live="polite">
@@ -1434,22 +1594,70 @@ function App() {
             </div>
             </aside>
           </>}
-          {roomToken && (microphoneEnabled || cameraEnabled) && <div className="meeting-livekit">
-            <LiveKitRoom
-            token={roomToken}
-            serverUrl={roomUrl}
-            connect={true}
-            video={cameraEnabled}
-            audio={microphoneEnabled}
-            onError={(error) => setMessage(error.message)}
-            onDisconnected={() => {
-              setMicrophoneEnabled(false);
-              setCameraEnabled(false);
-              setRoomToken("");
-            }}
-            ><MeetingMediaStage /></LiveKitRoom>
-          </div>}
-          <section className="room-chat">
+          <div
+            className={`meeting-call-layout${!showRoomChat ? " video-only" : ""}${!showLiveKit ? " chat-only" : ""}${isResizingMeetingPanels ? " is-resizing" : ""}`}
+            style={{
+              "--meeting-chat-width": `${meetingChatWidth}%`,
+              "--meeting-video-height": `${meetingVideoHeight}fr`,
+              "--meeting-chat-height": `${100 - meetingVideoHeight}fr`
+            } as React.CSSProperties}
+          >
+            <section className={`meeting-call-panel${showLiveKit ? "" : " is-hidden"}`} aria-label="Cuộc gọi video">
+              {roomToken ? <div className="meeting-livekit">
+                <LiveKitRoom
+                  token={roomToken}
+                  serverUrl={roomUrl}
+                  connect={true}
+                  video={cameraEnabled}
+                  audio={microphoneEnabled}
+                  onError={(error) => setMessage(error.message)}
+                  onDisconnected={() => {
+                    setMicrophoneEnabled(false);
+                    setCameraEnabled(false);
+                    setRoomToken("");
+                    setRoomUrl(LIVEKIT_FALLBACK);
+                  }}
+                >
+                  <MeetingMediaStage />
+                  <MeetingMediaControls
+                    onMicrophoneChange={setMicrophoneEnabled}
+                    onCameraChange={setCameraEnabled}
+                    onChat={() => {
+                      setShowRoomChat(true);
+                      window.requestAnimationFrame(() => chatComposerRef.current?.focus());
+                    }}
+                    onLeave={() => void leaveRoom()}
+                  />
+                </LiveKitRoom>
+              </div> : <div className="meeting-call-standby">
+                <div className="meeting-local-avatar" aria-hidden="true">{user.email.slice(0, 1).toUpperCase()}</div>
+                <strong>Cuộc họp đang ở chế độ chat</strong>
+                <span>Bật video để kết nối với mọi người trong phòng.</span>
+                <button
+                  type="button"
+                  className="button primary meeting-start-call"
+                  disabled={mediaConnecting}
+                  onClick={() => void enableRoomMedia()}
+                >{mediaConnecting ? "Đang kết nối…" : "Bắt đầu video call"}</button>
+              </div>}
+            </section>
+            {showLiveKit && showRoomChat && <div
+              className="meeting-panel-divider"
+              role="separator"
+              aria-label="Thay đổi kích thước khung video và chat"
+              aria-orientation={isNarrowMeetingLayout ? "horizontal" : "vertical"}
+              aria-valuemin={isNarrowMeetingLayout ? 30 : 25}
+              aria-valuemax={isNarrowMeetingLayout ? 70 : 55}
+              aria-valuenow={isNarrowMeetingLayout ? meetingVideoHeight : meetingChatWidth}
+              aria-valuetext={isNarrowMeetingLayout ? `Khung video cao ${meetingVideoHeight}%` : `Khung chat rộng ${meetingChatWidth}%`}
+              tabIndex={0}
+              onPointerDown={beginMeetingPanelResize}
+              onPointerMove={moveMeetingPanelResize}
+              onPointerUp={endMeetingPanelResize}
+              onPointerCancel={endMeetingPanelResize}
+              onKeyDown={adjustMeetingPanelSize}
+            />}
+            <section className={`room-chat${showRoomChat ? "" : " is-hidden"}`}>
             <header>
               <span className="room-chat-language">Dịch tự động: {meetingSourceLanguage.toUpperCase()} ⇄ {meetingTargetLanguage.toUpperCase()}</span>
               <span className={`room-chat-status ${roomChatStatus}`}>
@@ -1584,7 +1792,8 @@ function App() {
                 </div>
               </div>
             </form>
-          </section>
+            </section>
+          </div>
         </section>}
       </main>
     </div>
