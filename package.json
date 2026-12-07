@@ -2,41 +2,29 @@
   "name": "trans-meet",
   "private": true,
   "workspaces": [
-    "apps/api",
     "apps/web",
-    "apps/worker",
     "apps/agent",
     "apps/parser",
     "packages/shared",
     "packages/translation-provider"
   ],
   "scripts": {
-    "build": "npm run build --workspace @trans-meet/shared && npm run build --workspace @trans-meet/translation-provider && npm run build --workspace @trans-meet/document-parser && npm run build --workspace @trans-meet/api && npm run build --workspace @trans-meet/worker && npm run build --workspace @trans-meet/agent && npm run build --workspace @trans-meet/web",
-    "dev": "concurrently -k -n api,worker,web -c blue,magenta,green \"npm:dev --workspace @trans-meet/api\" \"npm:dev --workspace @trans-meet/worker\" \"npm:dev --workspace @trans-meet/web\"",
+    "build": "npm run build --workspace @trans-meet/shared && npm run build --workspace @trans-meet/translation-provider && npm run build --workspace @trans-meet/document-parser && npm run build --workspace @trans-meet/agent && npm run build --workspace @trans-meet/web",
+    "dev": "npm run dev --workspace @trans-meet/web",
     "lint": "npm run lint --workspaces --if-present",
     "typecheck": "npm run build --workspace @trans-meet/shared && npm run build --workspace @trans-meet/translation-provider && npm run typecheck --workspaces --if-present",
     "test": "npm run test --workspaces --if-present",
-    "db:generate": "npm run db:generate --workspace @trans-meet/api",
-    "db:migrate": "npm run db:migrate --workspace @trans-meet/api",
     "build:java": "mvn -f apps/java-api/pom.xml package",
     "test:java": "mvn -f apps/java-api/pom.xml test",
     "dev:java": "mvn -f apps/java-api/pom.xml spring-boot:run"
   },
   "devDependencies": {
-    "concurrently": "^9.2.1",
-    "prisma": "6.12.0",
     "typescript": "^5.9.3"
   },
   "allowScripts": {
-    "@prisma/client@6.12.0": true,
-    "prisma@6.12.0": true,
-    "@prisma/engines@6.12.0": true,
     "argon2@0.41.1": true,
     "esbuild@0.28.2": true,
     "msgpackr-extract@3.0.7": true,
     "protobufjs@7.6.6": true
-  },
-  "dependencies": {
-    "@prisma/client": "^6.12.0"
   }
 }

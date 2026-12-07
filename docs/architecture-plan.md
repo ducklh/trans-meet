@@ -56,15 +56,15 @@ Trình duyệt
 ### Thành phần được chọn cho MVP
 
 - **Web**: TypeScript + React + Vite. The current implementation is a browser SPA served by Nginx; do not describe it as Next.js or rely on Next-specific server rendering.
-- **Backend hiện tại**: Java 21 + Spring Boot 3; REST cho nghiệp vụ, WebSocket cho sự kiện realtime. Fastify được giữ trong profile rollback.
-- **Database/ORM**: PostgreSQL + Spring Data JPA/Flyway cho API Java; Prisma migrations/schema được giữ nguyên để bảo toàn dữ liệu và hỗ trợ rollback.
-- **Queue/cache**: PostgreSQL-backed document queue được Java poll với `FOR UPDATE SKIP LOCKED`; Redis cho pub/sub realtime. BullMQ/Node worker chỉ dùng trong profile rollback.
+- **Backend hiện tại**: Java 21 + Spring Boot 3; REST cho nghiệp vụ, WebSocket cho sự kiện realtime.
+- **Database/ORM**: PostgreSQL + Spring Data JPA/Flyway cho API Java.
+- **Queue/cache**: PostgreSQL-backed document queue được Java poll với `FOR UPDATE SKIP LOCKED`; Redis cho pub/sub realtime.
 - **File storage**: MinIO trong Docker Compose, bucket private.
 - **Cuộc gọi**: LiveKit self-hosted qua WebRTC; backend phát hành token giới hạn phòng/vai trò.
 - **Dịch**: Gemini và Google Cloud Translation qua shared server-side adapter; chọn bằng `TRANSLATION_PROVIDER`. Cùng hợp đồng được dùng cho văn bản và tài liệu, không tự động fallback.
 - **Realtime audio**: worker xử lý audio tạm thời qua hợp đồng `SpeechToTextProvider`; không phụ thuộc trực tiếp UI vào Gemini. MVP chọn Gemini cho STT theo đoạn ngắn, cấu hình model riêng khỏi `TranslationProvider`. Nếu model/API thực tế không hỗ trợ đầu vào audio đã kiểm chứng, không được đánh dấu tính năng họp dịch trực tiếp là hoàn thành.
 - **Giới hạn bảo mật cuộc gọi**: do server-side STT, audio được xử lý bởi LiveKit/SFU và Gemini; MVP không cung cấp end-to-end encryption (E2EE). Giao diện và README phải nói rõ điều này, xin consent trước khi bật dịch giọng nói, và không tuyên bố cuộc gọi không thể bị máy chủ/provider truy cập.
-- **Tổ chức mã**: npm workspaces monorepo, backend modular monolith, worker riêng cho queue/realtime. Không tách thành nhiều microservice độc lập nếu chưa có lý do vận hành.
+- **Tổ chức mã**: npm workspaces cho các ứng dụng Node còn dùng; backend Java modular monolith, agent realtime chạy riêng. Không tách thêm service độc lập nếu chưa có lý do vận hành.
 
 Mọi dependency phải được khóa bằng lockfile. Phiên bản image/container cần cố định; tránh `latest` trong cấu hình dùng chung.
 
@@ -72,7 +72,7 @@ Mọi dependency phải được khóa bằng lockfile. Phiên bản image/conta
 
 ## 4. Cấu trúc dự án mục tiêu
 
-The current repository is an implementation in progress and does not yet match every module shown below: the React/Vite entry point is `apps/web/src/main.tsx`, API routes are currently concentrated in `apps/api/src/server.ts`, `apps/worker/src/index.ts` handles document jobs, and `apps/agent/src/index.ts` handles realtime captioning. The architecture tree below is a target organization, not a claim that every listed module exists.
+The current repository is an implementation in progress and does not yet match every module shown below: the React/Vite entry point is `apps/web/src/main.tsx`, Java API routes are in `apps/java-api/src/main/java/io/transmeet`, and `apps/agent/src/index.ts` handles realtime captioning. The architecture tree below is a target organization, not a claim that every listed module exists.
 
 ```text
 trans-meet/
@@ -418,7 +418,7 @@ Thiết lập foreign key, unique constraint và index phù hợp. Mọi truy v�
 
 ### 14.4 Docker Compose và local developer experience
 
-`docker-compose.yml` chạy `web`, Java `api`, `agent`, `document-parser`, `clamav`, `postgres`, `redis`, `minio`, `mailpit` và `livekit`. Fastify `api-node` và Node `worker` nằm trong profile `rollback`. Yêu cầu:
+`docker-compose.yml` chạy `web`, Java `api`, `agent`, `document-parser`, `clamav`, `postgres`, `redis`, `minio`, `mailpit` và `livekit`. Yêu cầu:
 
 - Lệnh khởi chạy chuẩn: `cp .env.example .env`, sau đó `docker compose up --build`; lệnh dừng: `docker compose down`. Không yêu cầu cài Node/Python/PostgreSQL/Redis trên host.
 - `.env.example` phải có giá trị local development đầy đủ để Compose khởi động ngay; mọi credential tĩnh trong đó phải được ghi rõ là local-only, không dùng được production. Chỉ API key Gemini để trống vì người dùng tự cung cấp; thiếu key không được làm hỏng liveness hoặc toàn bộ giao diện.
@@ -441,10 +441,8 @@ Tối thiểu khai báo và validate:
 ```dotenv
 NODE_ENV=development
 APP_BASE_URL=http://localhost:3000
-API_BASE_URL=http://localhost:4000
-DATABASE_URL=
+SPRING_DATASOURCE_URL=
 REDIS_URL=
-SESSION_SECRET=
 COOKIE_SECURE=false
 TRANSLATION_PROVIDER=gemini
 GEMINI_API_KEY=

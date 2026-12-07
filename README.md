@@ -13,10 +13,10 @@ cp .env.example .env
 docker compose up --build
 ```
 
-- Backend API mặc định là Java 21 + Spring Boot 3; persistence dùng Spring Data JPA và Flyway. Flyway baseline database Prisma hiện tại, không xóa hoặc sửa dữ liệu cũ.
-- Fastify vẫn được giữ để rollback. Chuyển tạm sang Node bằng `docker compose stop api` rồi `docker compose --profile rollback up --build api-node worker`. Java và Node không nên chạy đồng thời; quay lại Java bằng `docker compose --profile rollback stop api-node worker` rồi `docker compose up --build api`.
-- Java thay BullMQ bằng hàng đợi tài liệu lưu trong PostgreSQL và worker poll có khóa `SKIP LOCKED`; worker Node chỉ khởi động trong profile rollback.
-- LiveKit agent vẫn là tiến trình Node riêng, nhưng đọc consent/trạng thái thành viên qua internal API được bảo vệ bằng `INTERNAL_API_TOKEN`, không truy cập PostgreSQL/Prisma trực tiếp.
+- Backend API là Java 21 + Spring Boot 3; persistence dùng Spring Data JPA và Flyway trên schema PostgreSQL hiện có.
+- Java xử lý hàng đợi tài liệu lưu trong PostgreSQL bằng worker poll có khóa `SKIP LOCKED`.
+- Rate limit theo IP và endpoint: auth 20 request/15 phút; dịch văn bản 60 request/phút; gửi chat 30 request/phút; tài liệu/upload/phòng 20 request/15 phút; API còn lại 240 request/phút.
+- LiveKit agent vẫn là tiến trình Node riêng, nhưng đọc consent/trạng thái thành viên qua internal API được bảo vệ bằng `INTERNAL_API_TOKEN`, không truy cập PostgreSQL trực tiếp.
 
 - Web: http://localhost:3000
 - API: http://localhost:4000/health/ready
@@ -53,4 +53,4 @@ npm run typecheck
 npm test
 ```
 
-`npm run build`, `npm run dev`, Prisma và Node worker vẫn phục vụ backend cũ khi cần rollback. Để chạy Java từ host với các dịch vụ Docker đang bật, đặt `SPRING_DATASOURCE_URL=jdbc:postgresql://localhost:5432/transmeet` rồi chạy `mvn -f apps/java-api/pom.xml spring-boot:run`. Cần PostgreSQL, Redis, MinIO, mail server, LiveKit, ClamAV và document-parser tương ứng với `.env`.
+`npm run dev` chạy web frontend; để chạy Java API từ host với các dịch vụ Docker đang bật, đặt `SPRING_DATASOURCE_URL=jdbc:postgresql://localhost:5432/transmeet` rồi chạy `npm run dev:java`. Các lệnh build và test Java có sẵn dưới dạng `npm run build:java` và `npm run test:java`. Cần PostgreSQL, Redis, MinIO, mail server, LiveKit, ClamAV và document-parser tương ứng với `.env`.

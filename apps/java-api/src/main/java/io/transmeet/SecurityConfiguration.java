@@ -158,6 +158,8 @@ class BrowserSecurityFilter extends OncePerRequestFilter {
 
 @Component
 class RedisRateLimitInterceptor implements HandlerInterceptor {
+    private static final long ONE_MINUTE = 60_000L;
+    private static final long FIFTEEN_MINUTES = 900_000L;
     private static final DefaultRedisScript<Long> INCREMENT_SCRIPT = new DefaultRedisScript<>(
             "local count = redis.call('INCR', KEYS[1]); "
                     + "if count == 1 then redis.call('PEXPIRE', KEYS[1], ARGV[1]); end; "
@@ -174,36 +176,34 @@ class RedisRateLimitInterceptor implements HandlerInterceptor {
     public boolean preHandle(HttpServletRequest request, HttpServletResponse response, Object handler) {
         String path = request.getAttribute(HandlerMapping.BEST_MATCHING_PATTERN_ATTRIBUTE) instanceof String pattern
                 ? pattern : request.getRequestURI();
-        int max = 120;
-        long windowMillis = 60_000;
-        if (path.matches(".*/auth/(register|login|verify-email|forgot-password|reset-password|account)$")) {
-            max = path.endsWith("/account") ? 5 : 5;
-            windowMillis = 900_000;
-        } else if (path.endsWith("/translations") && "POST".equals(request.getMethod())) {
-            max = 30;
-        } else if (path.endsWith("/documents") && "POST".equals(request.getMethod())) {
-            max = 10;
-            windowMillis = 900_000;
-        } else if (path.endsWith("/complete-upload") || path.endsWith("/rotate-invite")) {
-            max = 10;
-            windowMillis = 900_000;
-        } else if (path.matches(".*/rooms/?$") || path.endsWith("/rooms/join")) {
-            max = 10;
-            windowMillis = 900_000;
-        } else if (path.endsWith("/chat") && "POST".equals(request.getMethod())) {
-            max = 12;
-        } else if (path.endsWith("/realtime") && "PATCH".equals(request.getMethod())) {
-            max = 5;
-            windowMillis = 900_000;
-        } else if (path.startsWith("/api/v1/internal/agent/")) {
-            max = 600;
-        }
+        RateLimitPolicy policy = policyFor(path, request.getMethod());
         String ip = request.getRemoteAddr() == null ? "unknown" : request.getRemoteAddr();
-        String key = "api:rate:" + ip + ":" + path + ":" + windowMillis;
-        Long count = redis.execute(INCREMENT_SCRIPT, List.of(key), Long.toString(windowMillis));
-        if (count != null && count > max) {
+        String key = "api:rate:" + ip + ":" + path + ":" + policy.windowMillis();
+        Long count = redis.execute(INCREMENT_SCRIPT, List.of(key), Long.toString(policy.windowMillis()));
+        if (count != null && count > policy.maxRequests()) {
             throw new ApiException(org.springframework.http.HttpStatus.TOO_MANY_REQUESTS, "RATE_LIMITED", "Too many requests.");
         }
         return true;
     }
+
+    static RateLimitPolicy policyFor(String path, String method) {
+        if (path.matches(".*/auth/(register|login|verify-email|forgot-password|reset-password|account)$")) {
+            return new RateLimitPolicy(20, FIFTEEN_MINUTES);
+        }
+        if (path.startsWith("/api/v1/internal/agent/")) {
+            return new RateLimitPolicy(600, ONE_MINUTE);
+        }
+        if (path.endsWith("/translations") && "POST".equals(method)) {
+            return new RateLimitPolicy(60, ONE_MINUTE);
+        }
+        if (path.endsWith("/chat") && "POST".equals(method)) {
+            return new RateLimitPolicy(30, ONE_MINUTE);
+        }
+        if (path.matches(".*/(documents|rooms)(/.*)?$")) {
+            return new RateLimitPolicy(20, FIFTEEN_MINUTES);
+        }
+        return new RateLimitPolicy(240, ONE_MINUTE);
+    }
+
+    record RateLimitPolicy(int maxRequests, long windowMillis) {}
 }

@@ -3,8 +3,6 @@ WORKDIR /app
 COPY package.json package-lock.json tsconfig.base.json ./
 COPY packages/shared ./packages/shared
 COPY packages/translation-provider/package.json ./packages/translation-provider/package.json
-COPY apps/api/package.json ./apps/api/package.json
-COPY apps/worker/package.json ./apps/worker/package.json
 COPY apps/agent/package.json ./apps/agent/package.json
 COPY apps/parser/package.json ./apps/parser/package.json
 COPY apps/web/package.json ./apps/web/package.json
