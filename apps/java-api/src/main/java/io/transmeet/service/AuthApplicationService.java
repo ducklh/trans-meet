@@ -106,8 +106,13 @@ public class AuthApplicationService {
         }
         audit.record("auth.register", user.id, user.id);
         String rawToken = createToken(user.id, "verify-email", 24);
-        mail.send(email, "Verify your Trans Meet account",
-                "Open " + mail.actionUrl("verify-email", rawToken) + " to verify your account.");
+        String verificationUrl = mail.actionUrl("verify-email", rawToken);
+        mail.sendActionEmail(email, "Xác minh tài khoản Trans Meet",
+                "Xác minh tài khoản", "Chào mừng đến với Trans Meet",
+                "Cảm ơn bạn đã đăng ký. Hãy xác minh địa chỉ email để hoàn tất thiết lập tài khoản và bắt đầu sử dụng ứng dụng.",
+                "Xác minh email", verificationUrl,
+                "Liên kết xác minh có hiệu lực trong 24 giờ. Nếu bạn không tạo tài khoản này, hãy bỏ qua email.",
+                "Mở " + verificationUrl + " để xác minh tài khoản.");
         return org.springframework.http.ResponseEntity.accepted()
                 .body(new MessageResponse("If registration is available, a verification email has been sent."));
     }
@@ -189,8 +194,13 @@ public class AuthApplicationService {
                 ? value.trim().toLowerCase() : "";
         users.findByEmail(email).ifPresent(user -> {
             String rawToken = createToken(user.id, "reset-password", 0.5);
-            mail.send(email, "Reset your Trans Meet password",
-                    "Open " + mail.actionUrl("reset-password", rawToken) + " to reset your password.");
+            String resetUrl = mail.actionUrl("reset-password", rawToken);
+            mail.sendActionEmail(email, "Đặt lại mật khẩu Trans Meet",
+                    "Đặt lại mật khẩu", "Yêu cầu khôi phục tài khoản",
+                    "Chúng tôi đã nhận được yêu cầu đặt lại mật khẩu cho tài khoản Trans Meet của bạn.",
+                    "Tạo mật khẩu mới", resetUrl,
+                    "Liên kết đặt lại mật khẩu có hiệu lực trong 30 phút. Nếu bạn không yêu cầu, hãy bỏ qua email này.",
+                    "Mở " + resetUrl + " để đặt lại mật khẩu.");
         });
         return org.springframework.http.ResponseEntity.ok(
                 new MessageResponse("If the account exists, recovery instructions have been sent."));

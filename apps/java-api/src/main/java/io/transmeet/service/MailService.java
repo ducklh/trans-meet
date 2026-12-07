@@ -8,9 +8,13 @@ import io.transmeet.exception.ApiException;
 import io.transmeet.repository.*;
 
 import io.transmeet.config.TransMeetProperties;
-import org.springframework.mail.SimpleMailMessage;
 import org.springframework.mail.javamail.JavaMailSender;
+import org.springframework.mail.javamail.MimeMessageHelper;
 import org.springframework.stereotype.Service;
+
+import jakarta.mail.internet.MimeMessage;
+import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
 
 @Service
 public class MailService {
@@ -23,12 +27,56 @@ public class MailService {
     }
 
     public void send(String recipient, String subject, String body) {
-        SimpleMailMessage message = new SimpleMailMessage();
-        message.setFrom("Trans Meet <noreply@trans-meet.local>");
-        message.setTo(recipient);
-        message.setSubject(subject);
-        message.setText(body);
-        mailSender.send(message);
+        try {
+            MimeMessage message = mailSender.createMimeMessage();
+            MimeMessageHelper helper = new MimeMessageHelper(message, true, StandardCharsets.UTF_8.name());
+            helper.setFrom("noreply@trans-meet.local", "Trans Meet");
+            helper.setTo(recipient);
+            helper.setSubject(subject);
+            helper.setText(body, body);
+            mailSender.send(message);
+        } catch (Exception exception) {
+            throw new RuntimeException("Could not create email message", exception);
+        }
+    }
+
+    public void sendActionEmail(String recipient, String subject, String title, String eyebrow,
+                                String description, String actionText, String actionUrl,
+                                String footnote, String plainText) {
+        try {
+            String html = loadTemplate()
+                    .replace("{{title}}", escapeHtml(title))
+                    .replace("{{eyebrow}}", escapeHtml(eyebrow))
+                    .replace("{{description}}", escapeHtml(description))
+                    .replace("{{actionText}}", escapeHtml(actionText))
+                    .replace("{{actionUrl}}", escapeHtml(actionUrl))
+                    .replace("{{footnote}}", escapeHtml(footnote));
+
+            MimeMessage message = mailSender.createMimeMessage();
+            MimeMessageHelper helper = new MimeMessageHelper(message, true, StandardCharsets.UTF_8.name());
+            helper.setFrom("noreply@trans-meet.local", "Trans Meet");
+            helper.setTo(recipient);
+            helper.setSubject(subject);
+            helper.setText(plainText, html);
+            mailSender.send(message);
+        } catch (Exception exception) {
+            throw new RuntimeException("Could not send email", exception);
+        }
+    }
+
+    private String loadTemplate() throws Exception {
+        try (InputStream stream = getClass().getResourceAsStream("/templates/trans-meet-email.html")) {
+            if (stream == null) throw new IllegalStateException("Email template not found");
+            return new String(stream.readAllBytes(), StandardCharsets.UTF_8);
+        }
+    }
+
+    private String escapeHtml(String value) {
+        return value.replace("&", "&amp;")
+                .replace("<", "&lt;")
+                .replace(">", "&gt;")
+                .replace("\"", "&quot;")
+                .replace("'", "&#39;");
     }
 
     public String actionUrl(String action, String token) {

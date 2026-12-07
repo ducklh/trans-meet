@@ -22,6 +22,7 @@ import { AccessToken, AgentDispatchClient, RoomServiceClient, ServerError } from
 import { Queue } from "bullmq";
 import { Redis } from "ioredis";
 import nodemailer from "nodemailer";
+import { passwordResetEmail, verificationEmail } from "./mail-template.js";
 import { MAX_TRANSLATION_CHARS, supportedSourceLanguages } from "@trans-meet/shared";
 import { getTranslationProvider, ProviderError, translateWithProtections } from "@trans-meet/translation-provider";
 import { getRoomChatTranslationPlan, translateRoomChatMessage } from "./room-chat.js";
@@ -463,11 +464,13 @@ app.post<{ Body: { email?: string; password?: string } }>(
     secure: false,
     ...(process.env.SMTP_USER ? { auth: { user: process.env.SMTP_USER, pass: process.env.SMTP_PASSWORD } } : {})
   });
+  const verificationUrl = `${appOrigin}/verify-email#token=${encodeURIComponent(rawToken)}`;
   await transporter.sendMail({
     from: "Trans Meet <noreply@trans-meet.local>",
     to: email,
-    subject: "Verify your Trans Meet account",
-    text: `Open ${appOrigin}/verify-email#token=${encodeURIComponent(rawToken)} to verify your account.`
+    subject: "Xác minh tài khoản Trans Meet",
+    text: `Mở ${verificationUrl} để xác minh tài khoản. Liên kết có hiệu lực trong 24 giờ.`,
+    html: verificationEmail(verificationUrl)
   });
   return reply.code(202).send({ message: "If registration is available, a verification email has been sent." });
 });
@@ -605,11 +608,13 @@ app.post<{ Body: { email?: string } }>(
       secure: false,
       ...(process.env.SMTP_USER ? { auth: { user: process.env.SMTP_USER, pass: process.env.SMTP_PASSWORD } } : {})
     });
+    const resetUrl = `${appOrigin}/reset-password#token=${encodeURIComponent(rawToken)}`;
     await transporter.sendMail({
       from: "Trans Meet <noreply@trans-meet.local>",
       to: email,
-      subject: "Reset your Trans Meet password",
-      text: `Open ${appOrigin}/reset-password#token=${encodeURIComponent(rawToken)} to reset your password.`
+      subject: "Đặt lại mật khẩu Trans Meet",
+      text: `Mở ${resetUrl} để đặt lại mật khẩu. Liên kết có hiệu lực trong 30 phút.`,
+      html: passwordResetEmail(resetUrl)
     });
   }
   return reply.send({ message: "If the account exists, recovery instructions have been sent." });
