@@ -195,7 +195,6 @@ networks:
   parser_internal:
     internal: true
   admin_proxy_internal:
-    internal: true
     ipam:
       config:
         - subnet: 172.29.250.0/28
