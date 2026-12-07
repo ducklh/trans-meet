@@ -18,6 +18,7 @@ import jakarta.servlet.http.HttpServletResponse;
 import java.io.IOException;
 import java.net.URI;
 import java.util.List;
+import java.util.Optional;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.core.Ordered;
@@ -158,7 +159,6 @@ class BrowserSecurityFilter extends OncePerRequestFilter {
 
 @Component
 class RedisRateLimitInterceptor implements HandlerInterceptor {
-    private static final long ONE_MINUTE = 60_000L;
     private static final long FIFTEEN_MINUTES = 900_000L;
     private static final DefaultRedisScript<Long> INCREMENT_SCRIPT = new DefaultRedisScript<>(
             "local count = redis.call('INCR', KEYS[1]); "
@@ -176,7 +176,9 @@ class RedisRateLimitInterceptor implements HandlerInterceptor {
     public boolean preHandle(HttpServletRequest request, HttpServletResponse response, Object handler) {
         String path = request.getAttribute(HandlerMapping.BEST_MATCHING_PATTERN_ATTRIBUTE) instanceof String pattern
                 ? pattern : request.getRequestURI();
-        RateLimitPolicy policy = policyFor(path, request.getMethod());
+        Optional<RateLimitPolicy> selectedPolicy = policyFor(path);
+        if (selectedPolicy.isEmpty()) return true;
+        RateLimitPolicy policy = selectedPolicy.orElseThrow();
         String ip = request.getRemoteAddr() == null ? "unknown" : request.getRemoteAddr();
         String key = "api:rate:" + ip + ":" + path + ":" + policy.windowMillis();
         Long count = redis.execute(INCREMENT_SCRIPT, List.of(key), Long.toString(policy.windowMillis()));
@@ -186,23 +188,11 @@ class RedisRateLimitInterceptor implements HandlerInterceptor {
         return true;
     }
 
-    static RateLimitPolicy policyFor(String path, String method) {
+    static Optional<RateLimitPolicy> policyFor(String path) {
         if (path.matches(".*/auth/(register|login|verify-email|forgot-password|reset-password|account)$")) {
-            return new RateLimitPolicy(20, FIFTEEN_MINUTES);
+            return Optional.of(new RateLimitPolicy(20, FIFTEEN_MINUTES));
         }
-        if (path.startsWith("/api/v1/internal/agent/")) {
-            return new RateLimitPolicy(600, ONE_MINUTE);
-        }
-        if (path.endsWith("/translations") && "POST".equals(method)) {
-            return new RateLimitPolicy(60, ONE_MINUTE);
-        }
-        if (path.endsWith("/chat") && "POST".equals(method)) {
-            return new RateLimitPolicy(30, ONE_MINUTE);
-        }
-        if (path.matches(".*/(documents|rooms)(/.*)?$")) {
-            return new RateLimitPolicy(20, FIFTEEN_MINUTES);
-        }
-        return new RateLimitPolicy(240, ONE_MINUTE);
+        return Optional.empty();
     }
 
     record RateLimitPolicy(int maxRequests, long windowMillis) {}
