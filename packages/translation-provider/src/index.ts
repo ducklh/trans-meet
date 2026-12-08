@@ -183,6 +183,72 @@ export class GoogleCloudTranslationProvider implements TranslationProvider {
   }
 }
 
+type GoogleAppsScriptResponse = {
+  translatedText?: string;
+  detectedSourceLanguage?: string;
+  error?: string;
+};
+
+export class GoogleAppsScriptTranslationProvider implements TranslationProvider {
+  constructor(private readonly fetcher: typeof fetch = fetch) {}
+
+  getCapabilities(): TranslationCapabilities {
+    return capabilities;
+  }
+
+  async translate(input: TranslationInput): Promise<TranslationResult> {
+    validateInput(input);
+    const url = process.env.GOOGLE_APPS_SCRIPT_URL;
+    const token = process.env.GOOGLE_APPS_SCRIPT_TOKEN;
+    if (
+      !url?.startsWith("https://script.google.com/macros/s/") ||
+      !url.endsWith("/exec") ||
+      !token
+    ) {
+      throw new ProviderError(
+        "PROVIDER_NOT_CONFIGURED",
+        "A valid Google Apps Script Web App URL and token are required."
+      );
+    }
+
+    try {
+      const response = await this.fetcher(url, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          text: input.text,
+          sourceLanguage: input.sourceLanguage && input.sourceLanguage !== "auto"
+            ? input.sourceLanguage
+            : "",
+          targetLanguage: input.targetLanguage,
+          token
+        }),
+        signal: AbortSignal.timeout(30_000)
+      });
+      if (!response.ok) {
+        throw new ProviderError("PROVIDER_UNAVAILABLE", "Google Apps Script Translation is unavailable.");
+      }
+      const body = await response.json() as GoogleAppsScriptResponse;
+      if (body.error || !body.translatedText?.trim()) {
+        throw new ProviderError("PROVIDER_UNAVAILABLE", "Google Apps Script Translation returned an empty result.");
+      }
+      return {
+        translatedText: body.translatedText,
+        detectedSourceLanguage: body.detectedSourceLanguage ||
+          (input.sourceLanguage && input.sourceLanguage !== "auto" ? input.sourceLanguage : undefined),
+        provider: "google-apps-script",
+        model: "LanguageApp"
+      };
+    } catch (error) {
+      if (error instanceof ProviderError) throw error;
+      if (error instanceof DOMException && error.name === "TimeoutError") {
+        throw new ProviderError("TIMEOUT", "Translation timed out.");
+      }
+      throw new ProviderError("PROVIDER_UNAVAILABLE", "Google Apps Script Translation is unavailable.");
+    }
+  }
+}
+
 export class MockTranslationProvider implements TranslationProvider {
   getCapabilities(): TranslationCapabilities {
     return capabilities;
@@ -210,6 +276,9 @@ export function getTranslationProvider(): TranslationProvider {
   if (configuredProvider === "gemini") return new GeminiTranslationProvider();
   if (configuredProvider === "google-cloud-translation") {
     return new GoogleCloudTranslationProvider();
+  }
+  if (configuredProvider === "google-apps-script") {
+    return new GoogleAppsScriptTranslationProvider();
   }
   throw new ProviderError("PROVIDER_UNAVAILABLE", "Configured translation provider is unsupported.");
 }

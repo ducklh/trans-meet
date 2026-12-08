@@ -56,7 +56,7 @@ class RoomApplicationServiceTest {
         when(members.findByRoomIdAndUserIdAndStatusAndLeftAtIsNull(room.id, user.id, "approved"))
                 .thenReturn(java.util.List.of(member));
         when(properties.translation()).thenReturn(new TransMeetProperties.Translation(
-                "gemini", null, "gemini-key", null, null, null, 2000));
+                "gemini", null, "gemini-key", null, null, null, null, null, 2000));
         when(members.countByRoomIdAndStatusAndLeftAtIsNullAndSttConsentTrue(room.id, "approved")).thenReturn(0L);
         when(members.countByRoomIdAndStatusAndLeftAtIsNullAndSystemAudioConsentTrue(room.id, "approved"))
                 .thenReturn(1L);
@@ -101,7 +101,7 @@ class RoomApplicationServiceTest {
         room.expiresAt = LocalDateTime.now().plusMinutes(5);
         when(rooms.findById(room.id)).thenReturn(Optional.of(room));
         when(properties.translation()).thenReturn(new TransMeetProperties.Translation(
-                "gemini", null, "gemini-key", null, null, null, 2000));
+                "gemini", null, "gemini-key", null, null, null, null, null, 2000));
         when(members.countByRoomIdAndStatusAndLeftAtIsNullAndSttConsentTrue(room.id, "approved")).thenReturn(0L);
         when(members.countByRoomIdAndStatusAndLeftAtIsNullAndSystemAudioConsentTrue(room.id, "approved"))
                 .thenReturn(1L);

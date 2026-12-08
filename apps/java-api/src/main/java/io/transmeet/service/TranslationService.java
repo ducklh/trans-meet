@@ -115,6 +115,7 @@ public class TranslationService {
         }
     if (provider.equals("gemini")) return gemini(input);
     if (provider.equals("google-cloud-translation")) return google(input);
+    if (provider.equals("google-apps-script")) return googleAppsScript(input);
     throw unavailable("Configured translation provider is unsupported.");
     }
 
@@ -199,6 +200,44 @@ public class TranslationService {
     throw unavailable("Google Cloud Translation is unavailable.");
         } catch (org.springframework.web.client.RestClientResponseException exception) {
     throw unavailable("Google Cloud Translation is unavailable.");
+        }
+    }
+
+    private TranslationResult googleAppsScript(TranslationInput input) {
+        if (settings.googleAppsScriptUrl() == null || settings.googleAppsScriptUrl().isBlank()
+                || !settings.googleAppsScriptUrl().startsWith("https://script.google.com/macros/s/")
+                || !settings.googleAppsScriptUrl().endsWith("/exec")
+                || settings.googleAppsScriptToken() == null || settings.googleAppsScriptToken().isBlank()) {
+            throw new TranslationFailure("PROVIDER_NOT_CONFIGURED",
+                    "A valid Google Apps Script Web App URL and token are required.");
+        }
+        String sourceLanguage = normalizedSource(input.sourceLanguage());
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("text", input.text());
+        body.put("sourceLanguage", sourceLanguage == null ? "" : sourceLanguage);
+        body.put("targetLanguage", input.targetLanguage());
+        body.put("token", settings.googleAppsScriptToken());
+        try {
+            JsonNode response = restClient.post()
+                    .uri(settings.googleAppsScriptUrl())
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .body(body)
+                    .retrieve()
+                    .body(JsonNode.class);
+            String text = response == null ? null : response.path("translatedText").asText(null);
+            if (response == null || response.has("error") || text == null || text.isBlank()) {
+                throw unavailable("Google Apps Script Translation returned an invalid result.");
+            }
+            String detected = response.path("detectedSourceLanguage").asText(null);
+            return new TranslationResult(text, detected == null ? sourceLanguage : detected,
+                    "google-apps-script", "LanguageApp");
+        } catch (org.springframework.web.client.ResourceAccessException exception) {
+            if (exception.getCause() instanceof java.net.SocketTimeoutException) {
+                throw new TranslationFailure("TIMEOUT", "Translation timed out.");
+            }
+            throw unavailable("Google Apps Script Translation is unavailable.");
+        } catch (org.springframework.web.client.RestClientResponseException exception) {
+            throw unavailable("Google Apps Script Translation is unavailable.");
         }
     }
 

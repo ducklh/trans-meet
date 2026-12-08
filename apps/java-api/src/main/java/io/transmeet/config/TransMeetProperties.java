@@ -25,7 +25,8 @@ public record TransMeetProperties(
     public record Documents(String parserUrl, String clamavHost, int clamavPort, int queueConcurrency) {}
     public record Translation(
             String provider, String glossary, String geminiApiKey, String geminiModel,
-            String googleApiKey, String googleModel, int maxInputCharacters
+            String googleApiKey, String googleModel, String googleAppsScriptUrl,
+            String googleAppsScriptToken, int maxInputCharacters
     ) {}
     public record Codespaces(String name, String domain) {}
 }

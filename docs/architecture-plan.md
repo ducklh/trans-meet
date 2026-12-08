@@ -61,7 +61,7 @@ Trình duyệt
 - **Queue/cache**: PostgreSQL-backed document queue được Java poll với `FOR UPDATE SKIP LOCKED`; Redis cho pub/sub realtime.
 - **File storage**: MinIO trong Docker Compose, bucket private.
 - **Cuộc gọi**: LiveKit self-hosted qua WebRTC; backend phát hành token giới hạn phòng/vai trò.
-- **Dịch**: Gemini và Google Cloud Translation qua shared server-side adapter; chọn bằng `TRANSLATION_PROVIDER`. Cùng hợp đồng được dùng cho văn bản và tài liệu, không tự động fallback.
+- **Dịch**: Gemini, Google Cloud Translation và Google Apps Script `LanguageApp` qua shared server-side adapter; chọn bằng `TRANSLATION_PROVIDER`. Cùng hợp đồng được dùng cho văn bản và tài liệu, không tự động fallback.
 - **Realtime audio**: worker xử lý audio tạm thời qua hợp đồng `SpeechToTextProvider`; không phụ thuộc trực tiếp UI vào Gemini. MVP chọn Gemini cho STT theo đoạn ngắn, cấu hình model riêng khỏi `TranslationProvider`. Nếu model/API thực tế không hỗ trợ đầu vào audio đã kiểm chứng, không được đánh dấu tính năng họp dịch trực tiếp là hoàn thành.
 - **Giới hạn bảo mật cuộc gọi**: do server-side STT, audio được xử lý bởi LiveKit/SFU và Gemini; MVP không cung cấp end-to-end encryption (E2EE). Giao diện và README phải nói rõ điều này, xin consent trước khi bật dịch giọng nói, và không tuyên bố cuộc gọi không thể bị máy chủ/provider truy cập.
 - **Tổ chức mã**: npm workspaces cho các ứng dụng Node còn dùng; backend Java modular monolith, agent realtime chạy riêng. Không tách thêm service độc lập nếu chưa có lý do vận hành.
@@ -354,8 +354,8 @@ Mỗi sự kiện phụ đề gồm tối thiểu `segmentId`, `speakerId`, `sou
 - Phòng bắt đầu chat-only: không xin hoặc kết nối microphone/camera cho đến khi thành viên bật; tin nhắn được dịch trực tiếp tới đúng ngôn ngữ đích, không lưu vào lịch sử hoặc database.
 - Bản dịch trong cuộc gọi dùng pipeline LiveKit audio track → agent → Gemini STT → tin nhắn chat theo target language của từng thành viên. Consent micro và âm thanh hệ thống mặc định tắt, được thành viên bật riêng; mic consent bị thu hồi khi mic tắt. Host có quyền tắt xử lý toàn phòng. Âm thanh hệ thống được lấy qua browser display capture, chỉ audio track được publish; audio chỉ ở bộ nhớ trong lúc xử lý và không ghi âm mặc định.
 - Cuộc gọi có server-side processing và không có E2EE trong MVP; không được mô tả là cuộc gọi mà máy chủ/provider không thể truy cập nội dung.
-- Provider mặc định là Gemini. Có thể chọn Google Cloud Translation cho cả văn bản và tài liệu qua cấu hình server-side. Thiếu API key thì ứng dụng vẫn chạy và các màn hình không phụ thuộc provider vẫn dùng được; thao tác dịch trả lỗi cấu hình rõ ràng. Chế độ mock chỉ được bật tường minh trong môi trường development/test. Tiêu chí nghiệm thu realtime phải chạy với Gemini thật hoặc fixture test xác định cho adapter, không được coi mock là chứng minh provider thật hoạt động.
-- Giao diện lấy source/target language từ capability provider, không hard-code giả định mọi provider hỗ trợ cùng ngôn ngữ. Google Cloud Translation chỉ thay provider dịch văn bản/tài liệu; STT cuộc gọi có cấu hình/provider riêng.
+- Provider mặc định là Gemini. Có thể chọn Google Cloud Translation hoặc Google Apps Script `LanguageApp` cho cả văn bản và tài liệu qua cấu hình server-side; Apps Script dùng URL Web App và token, chịu quota tài khoản Google. Thiếu thông tin cấu hình thì ứng dụng vẫn chạy và các màn hình không phụ thuộc provider vẫn dùng được; thao tác dịch trả lỗi cấu hình rõ ràng. Chế độ mock chỉ được bật tường minh trong môi trường development/test. Tiêu chí nghiệm thu realtime phải chạy với Gemini thật hoặc fixture test xác định cho adapter, không được coi mock là chứng minh provider thật hoạt động.
+- Giao diện lấy source/target language từ capability provider, không hard-code giả định mọi provider hỗ trợ cùng ngôn ngữ. Provider dịch văn bản/tài liệu độc lập với STT cuộc gọi.
 - Không tự động fallback từ Gemini sang Google hoặc provider khác.
 - MVP chỉ hỗ trợ PDF có text layer và DOCX; OCR ảnh/PDF scan, TTS, MFA/passkey và OIDC để ngoài phạm vi.
 - Docker Compose là cách chạy local chuẩn. Tài liệu phải hướng dẫn rõ khác biệt cấu hình local và production; Compose local không được mô tả là triển khai production an toàn.
@@ -450,6 +450,8 @@ GEMINI_MODEL=
 SPEECH_TO_TEXT_PROVIDER=gemini
 GEMINI_STT_MODEL=
 GOOGLE_TRANSLATE_API_KEY=
+GOOGLE_APPS_SCRIPT_URL=
+GOOGLE_APPS_SCRIPT_TOKEN=
 MINIO_ENDPOINT=
 MINIO_ACCESS_KEY=
 MINIO_SECRET_KEY=

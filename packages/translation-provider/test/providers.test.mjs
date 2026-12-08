@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test, { afterEach } from "node:test";
 import {
   getTranslationProvider,
+  GoogleAppsScriptTranslationProvider,
   GoogleCloudTranslationProvider,
   MockTranslationProvider,
   ProviderError,
@@ -13,6 +14,8 @@ const originalEnvironment = {
   provider: process.env.TRANSLATION_PROVIDER,
   glossary: process.env.TRANSLATION_GLOSSARY,
   googleKey: process.env.GOOGLE_TRANSLATE_API_KEY,
+  appsScriptUrl: process.env.GOOGLE_APPS_SCRIPT_URL,
+  appsScriptToken: process.env.GOOGLE_APPS_SCRIPT_TOKEN,
   geminiKey: process.env.GEMINI_API_KEY
 };
 
@@ -25,6 +28,10 @@ function restoreEnvironment() {
   else process.env.TRANSLATION_GLOSSARY = originalEnvironment.glossary;
   if (originalEnvironment.googleKey === undefined) delete process.env.GOOGLE_TRANSLATE_API_KEY;
   else process.env.GOOGLE_TRANSLATE_API_KEY = originalEnvironment.googleKey;
+  if (originalEnvironment.appsScriptUrl === undefined) delete process.env.GOOGLE_APPS_SCRIPT_URL;
+  else process.env.GOOGLE_APPS_SCRIPT_URL = originalEnvironment.appsScriptUrl;
+  if (originalEnvironment.appsScriptToken === undefined) delete process.env.GOOGLE_APPS_SCRIPT_TOKEN;
+  else process.env.GOOGLE_APPS_SCRIPT_TOKEN = originalEnvironment.appsScriptToken;
   if (originalEnvironment.geminiKey === undefined) delete process.env.GEMINI_API_KEY;
   else process.env.GEMINI_API_KEY = originalEnvironment.geminiKey;
 }
@@ -88,6 +95,53 @@ test("Google adapter normalizes provider errors without exposing response conten
     (error) => error instanceof ProviderError &&
       error.code === "PROVIDER_UNAVAILABLE" &&
       !error.message.includes("sensitive")
+  );
+});
+
+test("Apps Script adapter sends the token and maps auto-detected requests", async () => {
+  process.env.GOOGLE_APPS_SCRIPT_URL = "https://script.google.com/macros/s/test/exec";
+  process.env.GOOGLE_APPS_SCRIPT_TOKEN = "test-token";
+  let capturedUrl;
+  let capturedBody;
+  const provider = new GoogleAppsScriptTranslationProvider(async (url, init) => {
+    capturedUrl = url;
+    capturedBody = JSON.parse(init.body);
+    return new Response(JSON.stringify({ translatedText: "Xin chào" }));
+  });
+
+  const result = await provider.translate({
+    text: "Hello",
+    sourceLanguage: "auto",
+    targetLanguage: "vi"
+  });
+
+  assert.equal(capturedUrl, process.env.GOOGLE_APPS_SCRIPT_URL);
+  assert.deepEqual(capturedBody, {
+    text: "Hello",
+    sourceLanguage: "",
+    targetLanguage: "vi",
+    token: "test-token"
+  });
+  assert.deepEqual(result, {
+    translatedText: "Xin chào",
+    detectedSourceLanguage: undefined,
+    provider: "google-apps-script",
+    model: "LanguageApp"
+  });
+});
+
+test("Apps Script adapter reports missing endpoint or token without making a request", async () => {
+  process.env.TRANSLATION_PROVIDER = "google-apps-script";
+  delete process.env.GOOGLE_APPS_SCRIPT_URL;
+  process.env.GOOGLE_APPS_SCRIPT_TOKEN = "test-token";
+  const provider = new GoogleAppsScriptTranslationProvider(async () => {
+    assert.fail("fetch must not run when the endpoint is missing");
+  });
+
+  assert.ok(getTranslationProvider() instanceof GoogleAppsScriptTranslationProvider);
+  await assert.rejects(
+    provider.translate({ text: "Hello", targetLanguage: "vi" }),
+    (error) => error instanceof ProviderError && error.code === "PROVIDER_NOT_CONFIGURED"
   );
 });
 

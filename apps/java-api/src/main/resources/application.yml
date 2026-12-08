@@ -78,6 +78,8 @@ transmeet:
     gemini-model: ${GEMINI_MODEL:gemini-3.5-flash-lite}
     google-api-key: ${GOOGLE_TRANSLATE_API_KEY:}
     google-model: ${GOOGLE_TRANSLATE_MODEL:v2}
+    google-apps-script-url: ${GOOGLE_APPS_SCRIPT_URL:}
+    google-apps-script-token: ${GOOGLE_APPS_SCRIPT_TOKEN:}
     max-input-characters: 20000
   codespaces:
     name: ${CODESPACE_NAME:}

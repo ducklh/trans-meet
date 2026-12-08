@@ -1,8 +1,22 @@
 package io.transmeet.service;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
+import static org.springframework.test.web.client.match.MockRestRequestMatchers.content;
+import static org.springframework.test.web.client.match.MockRestRequestMatchers.method;
+import static org.springframework.test.web.client.match.MockRestRequestMatchers.requestTo;
+import static org.springframework.test.web.client.response.MockRestResponseCreators.withSuccess;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
+import io.transmeet.config.TransMeetProperties;
+import io.transmeet.repository.SensitiveTermRepository;
+import java.util.List;
 import org.junit.jupiter.api.Test;
+import org.springframework.http.MediaType;
+import org.springframework.test.web.client.MockRestServiceServer;
+import org.springframework.web.client.RestClient;
 
 class TranslationServiceTest {
     @Test
@@ -24,5 +38,40 @@ class TranslationServiceTest {
         assertTrue(instruction.contains("Detect the source language automatically"));
         assertTrue(instruction.contains("into Vietnamese (language code vi)"));
         assertTrue(instruction.contains("output must be entirely in Vietnamese"));
+    }
+
+    @Test
+    void appsScriptProviderSendsSharedTokenAndUsesLanguageAppResponse() {
+        TransMeetProperties properties = mock(TransMeetProperties.class);
+        when(properties.translation()).thenReturn(new TransMeetProperties.Translation(
+                "google-apps-script", "[]", null, null, null, null,
+                "https://script.google.com/macros/s/test/exec", "test-token", 20000));
+        SensitiveTermRepository sensitiveTerms = mock(SensitiveTermRepository.class);
+        when(sensitiveTerms.findAllByOrderByCreatedAtDesc()).thenReturn(List.of());
+
+        RestClient.Builder clientBuilder = RestClient.builder();
+        MockRestServiceServer server = MockRestServiceServer.bindTo(clientBuilder).build();
+        server.expect(requestTo("https://script.google.com/macros/s/test/exec"))
+                .andExpect(method(org.springframework.http.HttpMethod.POST))
+                .andExpect(content().json("""
+                        {
+                          "text": "Hello",
+                          "sourceLanguage": "",
+                          "targetLanguage": "vi",
+                          "token": "test-token"
+                        }
+                        """))
+                .andRespond(withSuccess("""
+                        {"translatedText":"Xin chào"}
+                        """, MediaType.APPLICATION_JSON));
+
+        TranslationService service = new TranslationService(
+                properties, clientBuilder.build(), new ObjectMapper(), sensitiveTerms);
+        TranslationResult result = service.translate(new TranslationInput("Hello", "auto", "vi"));
+
+        assertEquals("Xin chào", result.translatedText());
+        assertEquals("google-apps-script", result.provider());
+        assertEquals("LanguageApp", result.model());
+        server.verify();
     }
 }
