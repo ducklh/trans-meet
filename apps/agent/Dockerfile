@@ -3,14 +3,16 @@ FROM node:24.11.1-bookworm-slim AS build
 WORKDIR /app
 RUN apt-get update && apt-get install -y --no-install-recommends openssl && rm -rf /var/lib/apt/lists/*
 COPY package.json package-lock.json tsconfig.base.json ./
-COPY packages/shared ./packages/shared
-COPY packages/translation-provider ./packages/translation-provider
+COPY packages/shared/package.json ./packages/shared/package.json
+COPY packages/translation-provider/package.json ./packages/translation-provider/package.json
 COPY apps/agent/package.json ./apps/agent/package.json
-COPY apps/agent/tsconfig.json ./apps/agent/tsconfig.json
-COPY apps/agent/src ./apps/agent/src
 COPY apps/parser/package.json ./apps/parser/package.json
 COPY apps/web/package.json ./apps/web/package.json
 RUN --mount=type=cache,target=/root/.npm npm ci --no-audit --no-fund --maxsockets=1
+COPY packages/shared ./packages/shared
+COPY packages/translation-provider ./packages/translation-provider
+COPY apps/agent/tsconfig.json ./apps/agent/tsconfig.json
+COPY apps/agent/src ./apps/agent/src
 RUN npm run build --workspace @trans-meet/shared
 RUN npm run build --workspace @trans-meet/translation-provider
 RUN npm run build --workspace @trans-meet/agent
