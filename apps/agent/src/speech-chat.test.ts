@@ -3,8 +3,16 @@ import { test } from "node:test";
 import {
   createSpeechSilenceDebouncer,
   createSpeechTranscriptBuffer,
+  getGeminiSttLanguage,
   SPEECH_CHAT_IDLE_TIMEOUT_MS
 } from "./speech-chat.js";
+
+test("Gemini speech recognition uses the selected language and auto-detects only when requested", () => {
+  assert.equal(getGeminiSttLanguage("vi"), "vi-VN");
+  assert.equal(getGeminiSttLanguage("ja"), "ja-JP");
+  assert.equal(getGeminiSttLanguage(null), null);
+  assert.throws(() => getGeminiSttLanguage("th"), /Unsupported speech recognition language/);
+});
 
 test("speech transcript segments update in place until the silence timeout", () => {
   const buffer = createSpeechTranscriptBuffer("speaker-1");

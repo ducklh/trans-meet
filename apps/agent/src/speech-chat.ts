@@ -25,6 +25,24 @@ export interface FinalizedSpeechMessage {
   sourceText: string;
 }
 
+const geminiSttLanguages: Readonly<Record<string, string>> = {
+  en: "en-US",
+  vi: "vi-VN",
+  ja: "ja-JP",
+  ko: "ko-KR",
+  zh: "zh-CN",
+  fr: "fr-FR",
+  de: "de-DE",
+  es: "es-ES"
+};
+
+export function getGeminiSttLanguage(sourceLanguage: string | null): string | null {
+  if (sourceLanguage === null) return null;
+  const language = geminiSttLanguages[sourceLanguage];
+  if (!language) throw new Error(`Unsupported speech recognition language: ${sourceLanguage}`);
+  return language;
+}
+
 export function createSpeechTranscriptBuffer(speakerId: string) {
   let utteranceId: string | null = null;
   let revision = 0;

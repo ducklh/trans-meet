@@ -19,6 +19,7 @@ import { Redis } from "ioredis";
 import {
   createSpeechSilenceDebouncer,
   createSpeechTranscriptBuffer,
+  getGeminiSttLanguage,
   type SpeechTranslationEvent,
   type SpeechTranscriptEvent
 } from "./speech-chat.js";
@@ -153,12 +154,14 @@ async function sendSpeechMessage(
 async function startSpeakerSession(
   roomId: string,
   livekitIdentity: string,
+  sourceLanguage: string | null,
   room: Room,
   onTranscriptFailure: (error: unknown, utteranceId?: string) => void
 ): Promise<{
   session: AgentSession;
   publication: RemoteTrackPublication;
   silenceDebouncer: ReturnType<typeof createSpeechSilenceDebouncer>;
+  sourceLanguage: string | null;
 } | null> {
   const publication = getMicrophonePublication(room, livekitIdentity);
   if (!publication) return null;
@@ -167,7 +170,7 @@ async function startSpeakerSession(
     stt: new google.beta.GeminiSTT({
       apiKey: process.env.GEMINI_API_KEY,
       model: sttModel,
-      language: null
+      language: getGeminiSttLanguage(sourceLanguage)
     })
   });
   const transcriptBuffer = createSpeechTranscriptBuffer(livekitIdentity);
@@ -215,7 +218,7 @@ async function startSpeakerSession(
       outputOptions: { audioEnabled: false, transcriptionEnabled: false },
       record: false
     });
-    return { session, publication, silenceDebouncer };
+    return { session, publication, silenceDebouncer, sourceLanguage };
   } catch (error) {
     silenceDebouncer.cancel();
     publication.setSubscribed(false);
@@ -249,6 +252,7 @@ async function runAgent(ctx: JobContext): Promise<void> {
     session: AgentSession;
     publication: RemoteTrackPublication;
     silenceDebouncer: ReturnType<typeof createSpeechSilenceDebouncer>;
+    sourceLanguage: string | null;
   }>();
   let reconciling = false;
   const reportFailure = (roomId: string, livekitIdentity: string) => (error: unknown, utteranceId?: string) => {
@@ -265,29 +269,33 @@ async function runAgent(ctx: JobContext): Promise<void> {
     reconciling = true;
     try {
       const state = await getRoomState(roomId);
-      const activeIdentities = new Set(
-        state.active
-          ? state.members
-              .filter(member => member.sttConsent)
-              .map(member => member.livekitIdentity)
-              .filter(identity => ctx.room.remoteParticipants.has(identity))
-          : []
-      );
+      const activeMembers = state.active
+        ? state.members.filter(member =>
+            member.sttConsent && ctx.room.remoteParticipants.has(member.livekitIdentity)
+          )
+        : [];
       const activePublications = new Map(
-        [...activeIdentities].flatMap((identity) => {
-          const publication = getMicrophonePublication(ctx.room, identity);
-          return publication ? [[identity, publication] as const] : [];
+        activeMembers.flatMap((member) => {
+          const publication = getMicrophonePublication(ctx.room, member.livekitIdentity);
+          return publication
+            ? [[member.livekitIdentity, { publication, sourceLanguage: member.sourceLanguage }] as const]
+            : [];
         })
       );
       for (const [identity, active] of sessions) {
-        if (activePublications.get(identity) === active.publication) continue;
+        const current = activePublications.get(identity);
+        if (
+          current?.publication === active.publication &&
+          current.sourceLanguage === active.sourceLanguage
+        ) continue;
         await stopSpeakerSession(active);
         sessions.delete(identity);
       }
-      await Promise.all([...activePublications.keys()].filter((identity) => !sessions.has(identity)).map(async (identity) => {
+      await Promise.all([...activePublications].filter(([identity]) => !sessions.has(identity)).map(async ([identity, current]) => {
         const active = await startSpeakerSession(
           roomId,
           identity,
+          current.sourceLanguage,
           ctx.room,
           reportFailure(roomId, identity)
         );
