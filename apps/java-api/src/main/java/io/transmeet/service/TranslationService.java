@@ -12,6 +12,7 @@ import io.transmeet.repository.*;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import io.transmeet.config.TransMeetProperties;
+import java.net.URI;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Comparator;
@@ -22,6 +23,7 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
+import org.springframework.http.ResponseEntity;
 import org.springframework.stereotype.Service;
 import org.springframework.web.client.RestClient;
 
@@ -218,12 +220,25 @@ public class TranslationService {
         body.put("targetLanguage", input.targetLanguage());
         body.put("token", settings.googleAppsScriptToken());
         try {
-            JsonNode response = restClient.post()
+            ResponseEntity<JsonNode> httpResponse = restClient.post()
                     .uri(settings.googleAppsScriptUrl())
                     .contentType(MediaType.APPLICATION_JSON)
                     .body(body)
                     .retrieve()
-                    .body(JsonNode.class);
+                    .toEntity(JsonNode.class);
+            if (httpResponse.getStatusCode().is3xxRedirection()) {
+                URI redirect = httpResponse.getHeaders().getLocation();
+                if (!isAppsScriptContentUrl(redirect)) {
+                    throw unavailable("Google Apps Script returned an invalid content redirect.");
+                }
+                httpResponse = restClient.get().uri(redirect)
+                        .retrieve()
+                        .toEntity(JsonNode.class);
+                if (httpResponse.getStatusCode().is3xxRedirection()) {
+                    throw unavailable("Google Apps Script content redirect did not resolve.");
+                }
+            }
+            JsonNode response = httpResponse.getBody();
             if (response != null && response.has("error")) {
                 String message = switch (response.path("error").asText()) {
                     case "unauthorized" ->
@@ -261,6 +276,14 @@ public class TranslationService {
         } catch (org.springframework.web.client.RestClientResponseException exception) {
             throw unavailable("Google Apps Script Translation is unavailable.");
         }
+    }
+
+    private static boolean isAppsScriptContentUrl(URI location) {
+        return location != null
+                && "https".equalsIgnoreCase(location.getScheme())
+                && "script.googleusercontent.com".equalsIgnoreCase(location.getHost())
+                && location.getUserInfo() == null
+                && (location.getPort() == -1 || location.getPort() == 443);
     }
 
     private String protectGlossary(String text, String target, Map<String, String> protectedValues) {

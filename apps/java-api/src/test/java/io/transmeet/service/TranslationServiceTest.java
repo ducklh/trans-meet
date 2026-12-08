@@ -10,12 +10,15 @@ import static org.springframework.test.web.client.match.MockRestRequestMatchers.
 import static org.springframework.test.web.client.match.MockRestRequestMatchers.method;
 import static org.springframework.test.web.client.match.MockRestRequestMatchers.requestTo;
 import static org.springframework.test.web.client.response.MockRestResponseCreators.withSuccess;
+import static org.springframework.test.web.client.response.MockRestResponseCreators.withStatus;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import io.transmeet.config.TransMeetProperties;
 import io.transmeet.repository.SensitiveTermRepository;
+import java.net.URI;
 import java.util.List;
 import org.junit.jupiter.api.Test;
+import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.test.web.client.MockRestServiceServer;
 import org.springframework.web.client.RestClient;
@@ -53,6 +56,7 @@ class TranslationServiceTest {
 
         RestClient.Builder clientBuilder = RestClient.builder();
         MockRestServiceServer server = MockRestServiceServer.bindTo(clientBuilder).build();
+        URI contentUrl = URI.create("https://script.googleusercontent.com/macros/echo?content-key=one-time");
         server.expect(requestTo("https://script.google.com/macros/s/test/exec"))
                 .andExpect(method(org.springframework.http.HttpMethod.POST))
                 .andExpect(content().json("""
@@ -63,6 +67,9 @@ class TranslationServiceTest {
                           "token": "test-token"
                         }
                         """))
+                .andRespond(withStatus(HttpStatus.FOUND).location(contentUrl));
+        server.expect(requestTo(contentUrl))
+                .andExpect(method(org.springframework.http.HttpMethod.GET))
                 .andRespond(withSuccess("""
                         {"translatedText":"Xin chào"}
                         """, MediaType.APPLICATION_JSON));
@@ -128,6 +135,31 @@ class TranslationServiceTest {
 
         assertTrue(failure.getMessage().contains("[result]"));
         assertFalse(failure.getMessage().contains("do-not-leak-this"));
+        server.verify();
+    }
+
+    @Test
+    void appsScriptDoesNotFollowRedirectsOutsideGoogleContentService() {
+        TransMeetProperties properties = mock(TransMeetProperties.class);
+        when(properties.translation()).thenReturn(new TransMeetProperties.Translation(
+                "google-apps-script", "[]", null, null, null, null,
+                "https://script.google.com/macros/s/test/exec", "test-token", 20000));
+        SensitiveTermRepository sensitiveTerms = mock(SensitiveTermRepository.class);
+        when(sensitiveTerms.findAllByOrderByCreatedAtDesc()).thenReturn(List.of());
+
+        RestClient.Builder clientBuilder = RestClient.builder();
+        MockRestServiceServer server = MockRestServiceServer.bindTo(clientBuilder).build();
+        server.expect(requestTo("https://script.google.com/macros/s/test/exec"))
+                .andRespond(withStatus(HttpStatus.FOUND)
+                        .location(URI.create("https://example.com/collect")));
+        TranslationService service = new TranslationService(
+                properties, clientBuilder.build(), new ObjectMapper(), sensitiveTerms);
+
+        TranslationFailure failure = assertThrows(
+                TranslationFailure.class,
+                () -> service.translate(new TranslationInput("Hello", "en", "vi")));
+
+        assertTrue(failure.getMessage().contains("invalid content redirect"));
         server.verify();
     }
 }
