@@ -603,6 +603,12 @@ function App() {
               setMessage("");
               return;
             }
+            if (event.type === "realtime-enabled" || event.type === "realtime-disabled") {
+              const realtimeEnabled = event.type === "realtime-enabled";
+              setRoom((current) => current ? { ...current, realtimeEnabled } : current);
+              if (!realtimeEnabled) setRoomSpeechTranscripts([]);
+              return;
+            }
             if (event.type === "speech-error") {
               if (typeof event.utteranceId === "string") {
                 setRoomSpeechTranscripts((current) =>
@@ -1285,6 +1291,7 @@ function App() {
         systemAudioConsent: boolean;
         sourceLanguage: string | null;
         targetLanguage: string;
+        realtimeEnabled: boolean;
       }>(`/rooms/${room.id}/preferences`, {
         method: "PATCH",
         body: JSON.stringify(changes)
@@ -1293,6 +1300,7 @@ function App() {
       setSystemAudioConsent(updated.systemAudioConsent);
       setMeetingSourceLanguage(updated.sourceLanguage || "auto");
       setMeetingTargetLanguage(updated.targetLanguage);
+      setRoom((current) => current ? { ...current, realtimeEnabled: updated.realtimeEnabled } : current);
       if (!updated.sttConsent && user) {
         setRoomSpeechTranscripts((current) =>
           current.filter((item) => item.speakerId !== user.id || item.audioSource !== "microphone")
@@ -1341,9 +1349,7 @@ function App() {
         );
       }
       setMessage(preferences.sttConsent
-        ? room.realtimeEnabled
-          ? "Đã bật nhận dạng giọng nói từ mic của bạn."
-          : "Đã cho phép mic; tính năng sẽ hoạt động khi host bật nhận dạng cho phòng."
+        ? "Đã bật nhận dạng giọng nói từ mic của bạn và tự động bật xử lý realtime cho phòng."
         : "Đã rút đồng ý nhận dạng giọng nói.");
     } catch (error) {
       setMessage(error instanceof Error ? error.message : "Không thể cập nhật nhận dạng giọng nói.");
@@ -1406,9 +1412,7 @@ function App() {
         await capture.stop();
         return;
       }
-      setMessage(room.realtimeEnabled
-        ? "Đã bật nhận diện âm thanh hệ thống."
-        : "Đã bật nhận diện âm thanh hệ thống; tính năng sẽ chạy khi host bật nhận dạng cho phòng.");
+      setMessage("Đã bật nhận diện âm thanh hệ thống và tự động bật xử lý realtime cho phòng.");
     } catch (error) {
       setMessage(error instanceof Error ? error.message : "Không thể bật nhận diện âm thanh hệ thống.");
     } finally {
@@ -1884,7 +1888,7 @@ function App() {
               </form>}
               {isRoomHost && <section className="room-realtime-setting">
                 <strong>Nhận dạng giọng nói cho cả phòng</strong>
-                <p>Cho phép xử lý âm thanh của thành viên đã bật nhận dạng cá nhân. Mỗi thành viên vẫn có thể rút quyền bất cứ lúc nào.</p>
+                <p>Consent từ bất kỳ thành viên nào sẽ tự bật xử lý realtime. Host có thể tắt xử lý cho cả phòng; mỗi thành viên vẫn có thể rút consent riêng bất cứ lúc nào.</p>
                 <button
                   type="button"
                   className={`button ${room.realtimeEnabled ? "danger" : "secondary"}`}
@@ -2126,7 +2130,7 @@ function App() {
                           : sttConsent
                             ? room.realtimeEnabled
                               ? "Đang nhận dạng giọng nói từ mic"
-                              : "Đã bật mic · chờ host cho phép nhận dạng"
+                              : "Đã bật mic · bật nhận dạng để bắt đầu"
                             : "Bật nhận dạng giọng nói từ mic"}
                     {" · "}
                     {targetLanguages.find((language) => language.code === meetingTargetLanguage)?.name || meetingTargetLanguage.toUpperCase()}

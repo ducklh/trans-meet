@@ -429,12 +429,57 @@ public class RoomApplicationService {
             if (dispatchId != null) liveKit.deleteDispatch(dispatchId, room.id);
             return Map.of("enabled", false);
         }
+        enableRealtime(room, user.id);
+        return Map.of("enabled", true);
+    }
+    @Transactional
+    public Map<String, Object> preferences(HttpServletRequest request, String id,
+            RoomPreferencesRequest body) {
+        UserEntity user = auth.requireUser(request);
+        if (body == null) throw invalid("Room preferences are invalid.");
+        if ((body.sourceLanguage() != null && !body.sourceLanguage().equals("auto")
+                && !LANGUAGE_CODES.contains(body.sourceLanguage()))
+                || (body.targetLanguage() != null && !LANGUAGE_CODES.contains(body.targetLanguage()))) {
+            throw invalid("Room preferences are invalid.");
+        }
+        RoomMemberEntity member = activeMember(id, user.id);
+        RoomEntity room = activeRoom(id);
+        if (body.sttConsent() != null) member.sttConsent = body.sttConsent();
+        if (body.systemAudioConsent() != null) member.systemAudioConsent = body.systemAudioConsent();
+        if (body.receiveCaptions() != null) member.receiveCaptions = body.receiveCaptions();
+        if (body.sourceLanguage() != null) {
+            member.sourceLanguage = body.sourceLanguage().equals("auto") ? null : body.sourceLanguage();
+            member.languagePreferencesSet = true;
+        }
+        if (body.targetLanguage() != null) {
+            member.targetLanguage = body.targetLanguage();
+            member.languagePreferencesSet = true;
+        }
+        members.save(member);
+        if (Boolean.TRUE.equals(body.sttConsent()) || Boolean.TRUE.equals(body.systemAudioConsent())) {
+            enableRealtime(room, user.id);
+        }
+        audit.record("room.preferences_updated", user.id, member.id);
+        operations.publish(id, "events", Map.of("type", "member-preferences-updated"));
+        operations.publish(id, "control", Map.of("type", "member-preferences-updated"));
+        Map<String, Object> response = new LinkedHashMap<>();
+        response.put("sttConsent", member.sttConsent);
+        response.put("systemAudioConsent", member.systemAudioConsent);
+        response.put("receiveCaptions", member.receiveCaptions);
+        response.put("sourceLanguage", member.sourceLanguage);
+        response.put("targetLanguage", member.targetLanguage);
+        response.put("realtimeEnabled", room.realtimeEnabled);
+        return response;
+    }
+
+    private void enableRealtime(RoomEntity room, String userId) {
+        if (room.realtimeEnabled) return;
         if (properties.translation().geminiApiKey() == null || properties.translation().geminiApiKey().isBlank()) {
             throw new ApiException(HttpStatus.SERVICE_UNAVAILABLE, "PROVIDER_NOT_CONFIGURED",
                     "Gemini must be configured for realtime speech processing.");
         }
-        if (room.realtimeEnabled) return Map.of("enabled", true);
-        if (members.countByRoomIdAndStatusAndLeftAtIsNullAndSttConsentTrue(room.id, "approved") == 0) {
+        if (members.countByRoomIdAndStatusAndLeftAtIsNullAndSttConsentTrue(room.id, "approved") == 0
+                && members.countByRoomIdAndStatusAndLeftAtIsNullAndSystemAudioConsentTrue(room.id, "approved") == 0) {
             throw new ApiException(HttpStatus.CONFLICT, "CONFLICT",
                     "At least one active member must consent before enabling realtime processing.");
         }
@@ -452,45 +497,11 @@ public class RoomApplicationService {
         }
         room.realtimeDispatchId = dispatchId;
         rooms.save(room);
-        audit.record("room.realtime_enabled", user.id, room.id);
+        audit.record("room.realtime_enabled", userId, room.id);
         operations.publish(room.id, "events", Map.of("type", "realtime-enabled"));
         operations.publish(room.id, "control", Map.of("type", "realtime-enabled"));
-        return Map.of("enabled", true);
     }
-    @Transactional
-    public Map<String, Object> preferences(HttpServletRequest request, String id,
-            RoomPreferencesRequest body) {
-        UserEntity user = auth.requireUser(request);
-        if (body == null) throw invalid("Room preferences are invalid.");
-        if ((body.sourceLanguage() != null && !body.sourceLanguage().equals("auto")
-                && !LANGUAGE_CODES.contains(body.sourceLanguage()))
-                || (body.targetLanguage() != null && !LANGUAGE_CODES.contains(body.targetLanguage()))) {
-            throw invalid("Room preferences are invalid.");
-        }
-        RoomMemberEntity member = activeMember(id, user.id);
-        if (body.sttConsent() != null) member.sttConsent = body.sttConsent();
-        if (body.systemAudioConsent() != null) member.systemAudioConsent = body.systemAudioConsent();
-        if (body.receiveCaptions() != null) member.receiveCaptions = body.receiveCaptions();
-        if (body.sourceLanguage() != null) {
-            member.sourceLanguage = body.sourceLanguage().equals("auto") ? null : body.sourceLanguage();
-            member.languagePreferencesSet = true;
-        }
-        if (body.targetLanguage() != null) {
-            member.targetLanguage = body.targetLanguage();
-            member.languagePreferencesSet = true;
-        }
-        members.save(member);
-        audit.record("room.preferences_updated", user.id, member.id);
-        operations.publish(id, "events", Map.of("type", "member-preferences-updated"));
-        operations.publish(id, "control", Map.of("type", "member-preferences-updated"));
-        Map<String, Object> response = new LinkedHashMap<>();
-        response.put("sttConsent", member.sttConsent);
-        response.put("systemAudioConsent", member.systemAudioConsent);
-        response.put("receiveCaptions", member.receiveCaptions);
-        response.put("sourceLanguage", member.sourceLanguage);
-        response.put("targetLanguage", member.targetLanguage);
-        return response;
-    }
+
     @Transactional
     public org.springframework.http.ResponseEntity<Map<String, Object>> sendChat(
             HttpServletRequest request, String id, ChatSendRequest body) {

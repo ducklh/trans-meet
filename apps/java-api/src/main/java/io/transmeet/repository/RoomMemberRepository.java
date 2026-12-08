@@ -16,4 +16,5 @@ public interface RoomMemberRepository extends JpaRepository<RoomMemberEntity, St
     List<RoomMemberEntity> findByUserIdAndStatusIn(String userId, List<String> statuses);
     List<RoomMemberEntity> findByRoomIdAndStatusIn(String roomId, List<String> statuses);
     long countByRoomIdAndStatusAndLeftAtIsNullAndSttConsentTrue(String roomId, String status);
+    long countByRoomIdAndStatusAndLeftAtIsNullAndSystemAudioConsentTrue(String roomId, String status);
 }
