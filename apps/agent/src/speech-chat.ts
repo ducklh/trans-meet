@@ -5,6 +5,7 @@ export const SPEECH_CHAT_IDLE_TIMEOUT_MS = 3500;
 export interface SpeechTranscriptEvent {
   type: "speech-transcript";
   speakerId: string;
+  audioSource: "microphone" | "system_audio";
   utteranceId: string;
   revision: number;
   sourceText: string;
@@ -15,6 +16,7 @@ export interface SpeechTranscriptEvent {
 export interface SpeechTranslationEvent {
   type: "speech-translation";
   speakerId: string;
+  audioSource: "microphone" | "system_audio";
   utteranceId: string;
   sourceText: string;
   createdAt: string;
@@ -43,7 +45,10 @@ export function getGeminiSttLanguage(sourceLanguage: string | null): string | nu
   return language;
 }
 
-export function createSpeechTranscriptBuffer(speakerId: string) {
+export function createSpeechTranscriptBuffer(
+  speakerId: string,
+  audioSource: "microphone" | "system_audio" = "microphone"
+) {
   let utteranceId: string | null = null;
   let revision = 0;
   let anonymousItemNumber = 0;
@@ -85,6 +90,7 @@ export function createSpeechTranscriptBuffer(speakerId: string) {
       return {
         type: "speech-transcript",
         speakerId,
+        audioSource,
         utteranceId,
         revision,
         sourceText: sourceText(),

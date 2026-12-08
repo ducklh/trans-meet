@@ -1,6 +1,6 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { useEffect, useImperativeHandle, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
-import { LiveKitRoom, ParticipantTile, RoomAudioRenderer, TrackToggle, useMaybeTrackRefContext, useTracks, type TrackReferenceOrPlaceholder } from "@livekit/components-react";
+import { LiveKitRoom, ParticipantTile, RoomAudioRenderer, TrackToggle, useMaybeTrackRefContext, useRoomContext, useTracks, type TrackReferenceOrPlaceholder } from "@livekit/components-react";
 import "@livekit/components-styles";
 import { RoomEvent, Track } from "livekit-client";
 import "./style.css";
@@ -26,6 +26,7 @@ type MeetingHistoryRoom = {
 };
 type RoomSpeechTranscript = {
   speakerId: string;
+  audioSource: "microphone" | "system_audio";
   utteranceId: string;
   revision: number;
   sourceText: string;
@@ -36,6 +37,7 @@ type RoomSpeechTranscript = {
 type RoomChatMessage = {
   messageId: string;
   senderId: string;
+  audioSource?: "text" | "microphone" | "system_audio";
   sourceText: string;
   sourceLanguage?: string;
   targetLanguage?: string;
@@ -46,6 +48,96 @@ type RoomChatMessage = {
 type UserSession = { id: string; createdAt: string; lastSeenAt: string; expiresAt: string; isCurrent: boolean };
 type TranslationRecord = { id: string; sourceLanguage: string | null; targetLanguage: string; sourceText: string; translatedText: string; provider: string; createdAt: string };
 type ApiFailure = { error?: { code?: string; message?: string } };
+
+type SystemAudioCaptureHandle = {
+  start: () => Promise<void>;
+  stop: () => Promise<void>;
+};
+
+const SystemAudioCaptureBridge = React.forwardRef<SystemAudioCaptureHandle, {
+  onEnded: () => void;
+  onError: (error: unknown) => void;
+}>(({ onEnded, onError }, ref) => {
+  const room = useRoomContext();
+  const trackRef = useRef<MediaStreamTrack | null>(null);
+  const mountedRef = useRef(false);
+  const trackEndedHandlerRef = useRef<(() => void) | null>(null);
+  const onEndedRef = useRef(onEnded);
+  const onErrorRef = useRef(onError);
+  onEndedRef.current = onEnded;
+  onErrorRef.current = onError;
+
+  const stop = async (notify = false) => {
+    const track = trackRef.current;
+    if (!track) return;
+    trackRef.current = null;
+    if (trackEndedHandlerRef.current) {
+      track.removeEventListener("ended", trackEndedHandlerRef.current);
+      trackEndedHandlerRef.current = null;
+    }
+    let unpublishError: unknown;
+    try {
+      await room.localParticipant.unpublishTrack(track, true);
+    } catch (error) {
+      unpublishError = error;
+    } finally {
+      track.stop();
+      if (notify) onEndedRef.current();
+    }
+    if (unpublishError) throw unpublishError;
+  };
+
+  useImperativeHandle(ref, () => ({
+    start: async () => {
+      if (trackRef.current) return;
+      if (!navigator.mediaDevices.getDisplayMedia) {
+        throw new Error("Trình duyệt này không hỗ trợ lấy âm thanh hệ thống.");
+      }
+      const capture = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: true });
+      if (!mountedRef.current) {
+        capture.getTracks().forEach((track) => track.stop());
+        throw new Error("Cuộc gọi đã kết thúc trước khi bắt đầu chia sẻ âm thanh.");
+      }
+      const audioTrack = capture.getAudioTracks()[0];
+      capture.getVideoTracks().forEach((track) => track.stop());
+      if (!audioTrack) {
+        capture.getTracks().forEach((track) => track.stop());
+        throw new Error("Không lấy được audio. Hãy chọn tab/cửa sổ có âm thanh và cho phép chia sẻ audio.");
+      }
+      try {
+        await room.localParticipant.publishTrack(audioTrack, {
+          name: "system-audio",
+          source: Track.Source.ScreenShareAudio
+        });
+        if (!mountedRef.current || audioTrack.readyState === "ended") {
+          await room.localParticipant.unpublishTrack(audioTrack, true);
+          audioTrack.stop();
+          throw new Error("Không thể bắt đầu chia sẻ âm thanh hệ thống.");
+        }
+        trackRef.current = audioTrack;
+        const handleEnded = () => {
+          void stop(true).catch((error: unknown) => onErrorRef.current(error));
+        };
+        trackEndedHandlerRef.current = handleEnded;
+        audioTrack.addEventListener("ended", handleEnded);
+      } catch (error) {
+        capture.getTracks().forEach((track) => track.stop());
+        throw error;
+      }
+    },
+    stop: () => stop()
+  }), [room]);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      void stop().catch((error: unknown) => onErrorRef.current(error));
+    };
+  }, [room]);
+
+  return null;
+});
 
 function MeetingMediaStage() {
   const tracks = useTracks([
@@ -239,6 +331,8 @@ function App() {
   const [isRoomHost, setIsRoomHost] = useState(false);
   const [roomLocked, setRoomLocked] = useState(false);
   const [sttConsent, setSttConsent] = useState(false);
+  const [systemAudioConsent, setSystemAudioConsent] = useState(false);
+  const [systemAudioSaving, setSystemAudioSaving] = useState(false);
   const [speechToggleSaving, setSpeechToggleSaving] = useState(false);
   const [meetingSourceLanguage, setMeetingSourceLanguage] = useState("auto");
   const [meetingTargetLanguage, setMeetingTargetLanguage] = useState("en");
@@ -257,6 +351,7 @@ function App() {
   const [roomSettingsOpen, setRoomSettingsOpen] = useState(false);
   const [languageSaving, setLanguageSaving] = useState(false);
   const [microphoneEnabled, setMicrophoneEnabled] = useState(false);
+  const [callConnected, setCallConnected] = useState(false);
   const [cameraEnabled, setCameraEnabled] = useState(false);
   const [mediaConnecting, setMediaConnecting] = useState(false);
   const [showLiveKit, setShowLiveKit] = useState(true);
@@ -286,6 +381,7 @@ function App() {
   const roomChatFeedRef = useRef<HTMLDivElement | null>(null);
   const chatPrependPositionRef = useRef<{ scrollHeight: number; scrollTop: number } | null>(null);
   const chatComposerRef = useRef<HTMLTextAreaElement | null>(null);
+  const systemAudioCaptureRef = useRef<SystemAudioCaptureHandle | null>(null);
   const meetingResizeRef = useRef<{ pointerId: number; axis: "x" | "y"; bounds: DOMRect } | null>(null);
   const chatSendingRef = useRef(false);
   const csrfRefreshRef = useRef<Promise<string> | null>(null);
@@ -536,6 +632,9 @@ function App() {
               const chatMessage: RoomChatMessage = {
                 messageId: event.messageId,
                 senderId: event.senderId,
+                audioSource: event.audioSource === "microphone" || event.audioSource === "system_audio"
+                  ? event.audioSource
+                  : "text",
                 sourceText: event.sourceText,
                 sourceLanguage: typeof event.sourceLanguage === "string" ? event.sourceLanguage : undefined,
                 targetLanguage: event.targetLanguage,
@@ -565,6 +664,7 @@ function App() {
             ) {
               const transcript: RoomSpeechTranscript = {
                 speakerId: event.speakerId,
+                audioSource: event.audioSource === "system_audio" ? "system_audio" : "microphone",
                 utteranceId: event.utteranceId,
                 revision: event.revision,
                 sourceText: event.sourceText,
@@ -589,10 +689,12 @@ function App() {
               const utteranceId = event.utteranceId;
               const sourceText = event.sourceText;
               const createdAt = event.createdAt;
+              const audioSource = event.audioSource === "system_audio" ? "system_audio" : "microphone";
               setRoomSpeechTranscripts((current) => {
                 const existing = current.find((item) => item.utteranceId === utteranceId);
                 const transcript: RoomSpeechTranscript = {
                   speakerId,
+                  audioSource,
                   utteranceId,
                   revision: existing?.revision ?? 0,
                   sourceText,
@@ -850,7 +952,6 @@ function App() {
         role: string;
         locked: boolean;
         realtimeEnabled: boolean;
-        sttConsent: boolean;
         sourceLanguage: string | null;
         targetLanguage: string;
         languagePreferencesSet: boolean;
@@ -870,6 +971,10 @@ function App() {
         return;
       }
       const history = await request<{ messages: RoomChatMessage[]; hasMore: boolean }>(`/rooms/${roomDetails.id}/chat`);
+      await request(`/rooms/${roomDetails.id}/preferences`, {
+        method: "PATCH",
+        body: JSON.stringify({ sttConsent: false, systemAudioConsent: false })
+      });
       setRoom({
         id: roomDetails.id,
         code: roomDetails.code,
@@ -883,7 +988,8 @@ function App() {
       setRoomMembers(roomDetails.members);
       setInviteLink("");
       setRoomSettingsOpen(false);
-      setSttConsent(roomDetails.sttConsent);
+      setSttConsent(false);
+      setSystemAudioConsent(false);
       setMeetingSourceLanguage(roomDetails.sourceLanguage || "auto");
       setMeetingTargetLanguage(roomDetails.targetLanguage);
       setRealtimeAvailable(roomDetails.realtimeAvailable);
@@ -895,6 +1001,7 @@ function App() {
       setRoomChatStatus("connecting");
       setChatDraft("");
       setMicrophoneEnabled(false);
+      setCallConnected(false);
       setCameraEnabled(false);
       setRoomToken("");
       setRoomUrl(LIVEKIT_FALLBACK);
@@ -1165,15 +1272,17 @@ function App() {
 
   async function updateRoomPreferences(changes: {
     sttConsent?: boolean;
+    systemAudioConsent?: boolean;
     sourceLanguage?: string;
     targetLanguage?: string;
-  }) {
+  }): Promise<boolean> {
     const updatesLanguage = changes.sourceLanguage !== undefined || changes.targetLanguage !== undefined;
-    if (!room || (updatesLanguage && languageSaving)) return;
+    if (!room || (updatesLanguage && languageSaving)) return false;
     if (updatesLanguage) setLanguageSaving(true);
     try {
       const updated = await request<{
         sttConsent: boolean;
+        systemAudioConsent: boolean;
         sourceLanguage: string | null;
         targetLanguage: string;
       }>(`/rooms/${room.id}/preferences`, {
@@ -1181,14 +1290,24 @@ function App() {
         body: JSON.stringify(changes)
       });
       setSttConsent(updated.sttConsent);
+      setSystemAudioConsent(updated.systemAudioConsent);
       setMeetingSourceLanguage(updated.sourceLanguage || "auto");
       setMeetingTargetLanguage(updated.targetLanguage);
       if (!updated.sttConsent && user) {
-        setRoomSpeechTranscripts((current) => current.filter((item) => item.speakerId !== user.id));
+        setRoomSpeechTranscripts((current) =>
+          current.filter((item) => item.speakerId !== user.id || item.audioSource !== "microphone")
+        );
+      }
+      if (!updated.systemAudioConsent && user) {
+        setRoomSpeechTranscripts((current) =>
+          current.filter((item) => item.speakerId !== user.id || item.audioSource !== "system_audio")
+        );
       }
       setMessage(updatesLanguage ? "Đã lưu ngôn ngữ của bạn cho phòng." : "Đã cập nhật tùy chọn quyền riêng tư.");
+      return true;
     } catch (error) {
       setMessage(error instanceof Error ? error.message : "Không thể cập nhật tùy chọn phòng.");
+      return false;
     } finally {
       if (updatesLanguage) setLanguageSaving(false);
     }
@@ -1206,40 +1325,10 @@ function App() {
   }
 
   async function toggleSpeechRecognition() {
-    if (!room || speechToggleSaving) return;
+    if (!room || !callConnected || !microphoneEnabled || speechToggleSaving) return;
     const roomId = room.id;
     setSpeechToggleSaving(true);
     try {
-      if (isRoomHost) {
-        const enabled = !room.realtimeEnabled;
-        if (enabled) {
-          const preferences = await request<{ sttConsent: boolean }>(`/rooms/${roomId}/preferences`, {
-            method: "PATCH",
-            body: JSON.stringify({ sttConsent: true })
-          });
-          setSttConsent(preferences.sttConsent);
-        }
-        const result = await request<{ enabled: boolean }>(`/rooms/${roomId}/realtime`, {
-          method: "PATCH",
-          body: JSON.stringify({ enabled })
-        });
-        setRoom((current) => current?.id === roomId
-          ? { ...current, realtimeEnabled: result.enabled }
-          : current);
-        if (!enabled) {
-          setRoomSpeechTranscripts([]);
-          const preferences = await request<{ sttConsent: boolean }>(`/rooms/${roomId}/preferences`, {
-            method: "PATCH",
-            body: JSON.stringify({ sttConsent: false })
-          });
-          setSttConsent(preferences.sttConsent);
-        }
-        setMessage(enabled
-          ? "Đã bật nhận dạng cho cả phòng; chỉ thành viên đã đồng ý mới được xử lý."
-          : "Đã tắt nhận dạng cho cả phòng.");
-        return;
-      }
-
       const enabled = !sttConsent;
       const preferences = await request<{ sttConsent: boolean }>(`/rooms/${roomId}/preferences`, {
         method: "PATCH",
@@ -1247,15 +1336,108 @@ function App() {
       });
       setSttConsent(preferences.sttConsent);
       if (!preferences.sttConsent && user) {
-        setRoomSpeechTranscripts((current) => current.filter((item) => item.speakerId !== user.id));
+        setRoomSpeechTranscripts((current) =>
+          current.filter((item) => item.speakerId !== user.id || item.audioSource !== "microphone")
+        );
       }
       setMessage(preferences.sttConsent
         ? room.realtimeEnabled
-          ? "Đã đồng ý nhận dạng giọng nói của bạn."
-          : "Đã đồng ý nhận dạng; tính năng sẽ hoạt động khi host bật cho phòng."
+          ? "Đã bật nhận dạng giọng nói từ mic của bạn."
+          : "Đã cho phép mic; tính năng sẽ hoạt động khi host bật nhận dạng cho phòng."
         : "Đã rút đồng ý nhận dạng giọng nói.");
     } catch (error) {
       setMessage(error instanceof Error ? error.message : "Không thể cập nhật nhận dạng giọng nói.");
+    } finally {
+      setSpeechToggleSaving(false);
+    }
+  }
+
+  function handleMicrophoneChange(enabled: boolean) {
+    setMicrophoneEnabled(enabled);
+    if (enabled || !room || !sttConsent) return;
+    setSttConsent(false);
+    setRoomSpeechTranscripts((current) =>
+      current.filter((item) => item.speakerId !== user?.id || item.audioSource !== "microphone")
+    );
+    void updateRoomPreferences({ sttConsent: false });
+  }
+
+  async function handleSystemAudioEnded() {
+    const updated = await updateRoomPreferences({ systemAudioConsent: false });
+    setSystemAudioConsent(false);
+    if (updated) setMessage("Chia sẻ âm thanh hệ thống đã kết thúc.");
+  }
+
+  async function handleCallDisconnected() {
+    setCallConnected(false);
+    setMicrophoneEnabled(false);
+    setCameraEnabled(false);
+    setRoomToken("");
+    setRoomUrl(LIVEKIT_FALLBACK);
+    setSttConsent(false);
+    setSystemAudioConsent(false);
+    setRoomSpeechTranscripts((current) =>
+      current.filter((item) => item.speakerId !== user?.id)
+    );
+    if (room) await updateRoomPreferences({ sttConsent: false, systemAudioConsent: false });
+  }
+
+  async function toggleSystemAudioCapture() {
+    if (!room || !callConnected || systemAudioSaving) return;
+    const capture = systemAudioCaptureRef.current;
+    if (!capture) {
+      setMessage("Cuộc gọi chưa sẵn sàng để chia sẻ âm thanh hệ thống.");
+      return;
+    }
+    setSystemAudioSaving(true);
+    try {
+      if (systemAudioConsent) {
+        const revoked = await updateRoomPreferences({ systemAudioConsent: false });
+        await capture.stop();
+        setSystemAudioConsent(false);
+        if (!revoked) return;
+        setMessage("Đã tắt nhận diện âm thanh hệ thống.");
+        return;
+      }
+
+      await capture.start();
+      const consentGranted = await updateRoomPreferences({ systemAudioConsent: true });
+      if (!consentGranted) {
+        await capture.stop();
+        return;
+      }
+      setMessage(room.realtimeEnabled
+        ? "Đã bật nhận diện âm thanh hệ thống."
+        : "Đã bật nhận diện âm thanh hệ thống; tính năng sẽ chạy khi host bật nhận dạng cho phòng.");
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : "Không thể bật nhận diện âm thanh hệ thống.");
+    } finally {
+      setSystemAudioSaving(false);
+    }
+  }
+
+  async function toggleRoomRealtime() {
+    if (!room || !isRoomHost || speechToggleSaving) return;
+    const enabled = !room.realtimeEnabled;
+    if (enabled && !realtimeAvailable) {
+      setMessage("Chưa cấu hình Gemini API key cho nhận dạng thời gian thực.");
+      return;
+    }
+    setSpeechToggleSaving(true);
+    try {
+      const result = await request<{ enabled: boolean }>(`/rooms/${room.id}/realtime`, {
+        method: "PATCH",
+        body: JSON.stringify({ enabled })
+      });
+      setRoom((current) => current?.id === room.id
+        ? { ...current, realtimeEnabled: result.enabled }
+        : current);
+      if (!enabled) setRoomSpeechTranscripts([]);
+      setMessage(enabled
+        ? "Đã bật nhận dạng cho cả phòng; chỉ thành viên đã đồng ý mới được xử lý."
+        : "Đã tắt nhận dạng cho cả phòng.");
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : "Không thể cập nhật nhận dạng cho phòng.");
     } finally {
       setSpeechToggleSaving(false);
     }
@@ -1349,11 +1531,16 @@ function App() {
   async function leaveRoom(skipServerUpdate = false) {
     setRoomSettingsOpen(false);
     let leaveError: string | null = null;
+    try {
+      await systemAudioCaptureRef.current?.stop();
+    } catch (error) {
+      leaveError = error instanceof Error ? error.message : "Không thể dừng chia sẻ âm thanh hệ thống.";
+    }
     if (room && !skipServerUpdate) {
       try {
         await request(`/rooms/${room.id}/${isRoomHost ? "close" : "leave"}`, { method: "POST" });
       } catch (error) {
-        leaveError = error instanceof Error ? error.message : "Không thể cập nhật trạng thái rời phòng.";
+        leaveError = error instanceof Error ? error.message : leaveError || "Không thể cập nhật trạng thái rời phòng.";
       }
     }
     setRoom(null);
@@ -1366,6 +1553,9 @@ function App() {
     setRoomSpeechTranscripts([]);
     setChatDraft("");
     setMicrophoneEnabled(false);
+    setCallConnected(false);
+    setSttConsent(false);
+    setSystemAudioConsent(false);
     setCameraEnabled(false);
     setWaitingRoomId("");
     setPendingMembers([]);
@@ -1581,6 +1771,7 @@ function App() {
               ? <p className="room-history-empty">Phòng này chưa có tin nhắn chat được lưu.</p>
               : roomHistoryMessages.map((item) => <article className="room-history-message" key={item.messageId}>
                 <header><span>{item.senderId === user.id ? "Bạn" : `Thành viên ${item.senderId.slice(0, 8)}`}</span><time>{new Date(item.createdAt).toLocaleString("vi-VN")}</time></header>
+                <small>{item.audioSource === "system_audio" ? "Âm thanh hệ thống" : item.audioSource === "microphone" ? "Micro" : "Tin nhắn văn bản"}</small>
                 <p>{item.sourceText}</p>
                 {item.translatedText && <p className="room-history-translation">{item.translatedText}</p>}
               </article>)}
@@ -1629,6 +1820,15 @@ function App() {
               </div>
             </div>
             <div className="meeting-actions">
+              <button
+                type="button"
+                className={`toolbar-icon-button${systemAudioConsent ? " active" : ""}`}
+                title={systemAudioConsent ? "Tắt nhận diện âm thanh hệ thống" : "Nhận diện âm thanh hệ thống"}
+                aria-label={systemAudioConsent ? "Tắt nhận diện âm thanh hệ thống" : "Nhận diện âm thanh hệ thống"}
+                aria-pressed={systemAudioConsent}
+                disabled={!callConnected || systemAudioSaving}
+                onClick={() => void toggleSystemAudioCapture()}
+              >◖))</button>
               {isRoomHost && <>
                 <button className="toolbar-icon-button" title="Chia sẻ link mời" aria-label="Chia sẻ link mời" onClick={() => void rotateInvite()}>↗</button>
                 <button className={`toolbar-icon-button${roomLocked ? " active" : ""}`} title={roomLocked ? "Mở khóa phòng" : "Khóa phòng"} aria-label={roomLocked ? "Mở khóa phòng" : "Khóa phòng"} onClick={() => void toggleRoomLock()}>{roomLocked ? "▣" : "▢"}</button>
@@ -1682,6 +1882,18 @@ function App() {
                 <label className="field">Tên phòng họp<input value={roomNameDraft} maxLength={100} onChange={(event) => setRoomNameDraft(event.target.value)} /></label>
                 <button className="button secondary" type="submit" disabled={roomNameSaving || !roomNameDraft.trim()}>{roomNameSaving ? "Đang lưu…" : "Đổi tên phòng"}</button>
               </form>}
+              {isRoomHost && <section className="room-realtime-setting">
+                <strong>Nhận dạng giọng nói cho cả phòng</strong>
+                <p>Cho phép xử lý âm thanh của thành viên đã bật nhận dạng cá nhân. Mỗi thành viên vẫn có thể rút quyền bất cứ lúc nào.</p>
+                <button
+                  type="button"
+                  className={`button ${room.realtimeEnabled ? "danger" : "secondary"}`}
+                  disabled={speechToggleSaving || (!realtimeAvailable && !room.realtimeEnabled)}
+                  aria-pressed={Boolean(room.realtimeEnabled)}
+                  onClick={() => void toggleRoomRealtime()}
+                >{speechToggleSaving ? "Đang cập nhật…" : room.realtimeEnabled ? "Tắt nhận dạng cho phòng" : "Bật nhận dạng cho phòng"}</button>
+                {!realtimeAvailable && !room.realtimeEnabled && <span className="room-settings-empty">Chưa cấu hình Gemini API key.</span>}
+              </section>}
               {isRoomHost && <div className="room-admin">
                 <section>
                   <strong>Yêu cầu đang chờ ({pendingMembers.length})</strong>
@@ -1721,16 +1933,17 @@ function App() {
                   video={cameraEnabled}
                   audio={microphoneEnabled}
                   onError={(error) => setMessage(error.message)}
-                  onDisconnected={() => {
-                    setMicrophoneEnabled(false);
-                    setCameraEnabled(false);
-                    setRoomToken("");
-                    setRoomUrl(LIVEKIT_FALLBACK);
-                  }}
+                  onConnected={() => setCallConnected(true)}
+                  onDisconnected={() => void handleCallDisconnected()}
                 >
+                  <SystemAudioCaptureBridge
+                    ref={systemAudioCaptureRef}
+                    onEnded={() => void handleSystemAudioEnded()}
+                    onError={(error) => setMessage(error instanceof Error ? error.message : "Không thể dừng chia sẻ âm thanh hệ thống.")}
+                  />
                   <MeetingMediaStage />
                   <MeetingMediaControls
-                    onMicrophoneChange={setMicrophoneEnabled}
+                    onMicrophoneChange={handleMicrophoneChange}
                     onMicrophoneError={(error) => setMessage(`Không thể bật mic LiveKit: ${error.message}`)}
                     onCameraChange={setCameraEnabled}
                     onChat={() => {
@@ -1812,7 +2025,11 @@ function App() {
                       <time dateTime={item.createdAt}>{new Date(item.createdAt).toLocaleTimeString("vi-VN", { hour: "2-digit", minute: "2-digit" })}</time>
                     </div>
                     <div className="room-chat-copy original">
-                      <small>{isOwnMessage ? "Tin nhắn gốc của bạn" : `Tin nhắn gốc${item.sourceLanguage ? ` · ${sourceLanguages.find((language) => language.code === item.sourceLanguage)?.name || item.sourceLanguage.toUpperCase()}` : ""}`}</small>
+                      <small>
+                        {item.audioSource === "system_audio" ? "Âm thanh hệ thống" : item.audioSource === "microphone" ? "Micro" : "Tin nhắn"}
+                        {" · "}
+                        {isOwnMessage ? "Tin nhắn gốc của bạn" : `Tin nhắn gốc${item.sourceLanguage ? ` · ${sourceLanguages.find((language) => language.code === item.sourceLanguage)?.name || item.sourceLanguage.toUpperCase()}` : ""}`}
+                      </small>
                       <p>{item.sourceText}</p>
                     </div>
                     {!unchanged && item.translatedText && item.targetLanguage && <div className="room-chat-copy translated">
@@ -1851,7 +2068,11 @@ function App() {
                         <time dateTime={transcript.createdAt}>{new Date(transcript.createdAt).toLocaleTimeString("vi-VN", { hour: "2-digit", minute: "2-digit" })}</time>
                       </div>
                       <div className="room-chat-copy original">
-                        <small>{transcript.isFinal ? "Nhận dạng giọng nói · đang chờ gửi" : "Nhận dạng giọng nói · đang nghe"}</small>
+                        <small>
+                          {transcript.audioSource === "system_audio" ? "Âm thanh hệ thống" : "Micro"}
+                          {" · "}
+                          {transcript.isFinal ? "đang chờ gửi" : "đang nghe"}
+                        </small>
                         <p>{transcript.sourceText}</p>
                       </div>
                       {transcript.status === "translating" && <div className="room-chat-translation-state" role="status">Đang dịch…</div>}
@@ -1863,20 +2084,16 @@ function App() {
               <div className="room-chat-composer">
                 <button
                   type="button"
-                  className={`composer-icon-button${(isRoomHost ? room.realtimeEnabled : sttConsent) ? " active" : ""}`}
-                  title={isRoomHost
-                    ? room.realtimeEnabled ? "Tắt nhận dạng cho cả phòng" : "Bật nhận dạng cho cả phòng"
-                    : sttConsent ? "Rút đồng ý nhận dạng giọng nói" : "Đồng ý nhận dạng giọng nói"}
-                  aria-label={isRoomHost
-                    ? room.realtimeEnabled ? "Tắt nhận dạng cho cả phòng" : "Bật nhận dạng cho cả phòng"
-                    : sttConsent ? "Rút đồng ý nhận dạng giọng nói" : "Đồng ý nhận dạng giọng nói"}
-                  aria-pressed={isRoomHost ? room.realtimeEnabled : sttConsent}
-                  disabled={speechToggleSaving || (isRoomHost && !realtimeAvailable && !room.realtimeEnabled)}
+                  className={`composer-icon-button${sttConsent ? " active" : ""}`}
+                  title={sttConsent ? "Tắt nhận dạng giọng nói từ mic" : "Bật nhận dạng giọng nói từ mic"}
+                  aria-label={sttConsent ? "Tắt nhận dạng giọng nói từ mic" : "Bật nhận dạng giọng nói từ mic"}
+                  aria-pressed={sttConsent}
+                  disabled={speechToggleSaving || !callConnected || !microphoneEnabled}
                   onClick={() => void toggleSpeechRecognition()}
                 >
                   <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                    <circle cx="12" cy="12" r="9" />
-                    <path d="M3 12h18M12 3a15 15 0 0 1 0 18M12 3a15 15 0 0 0 0 18" />
+                    <rect x="9" y="3" width="6" height="12" rx="3" />
+                    <path d="M5 11a7 7 0 0 0 14 0M12 18v3M9 21h6" />
                   </svg>
                 </button>
               <textarea
@@ -1902,17 +2119,15 @@ function App() {
                   <span>
                     {speechToggleSaving
                       ? "Đang cập nhật nhận dạng giọng nói…"
-                      : isRoomHost
-                        ? room.realtimeEnabled
-                          ? "Nhận dạng đang bật cho cả phòng"
-                          : realtimeAvailable
-                            ? "Bật nhận dạng cho cả phòng"
-                            : "Chưa cấu hình Gemini API key"
-                        : sttConsent
-                          ? room.realtimeEnabled
-                            ? "Bạn đã đồng ý · cần bật mic"
-                            : "Bạn đã đồng ý · chờ host bật"
-                          : "Nhấn biểu tượng ngôn ngữ để đồng ý"}
+                      : !callConnected
+                        ? "Bắt đầu video call để dùng nhận dạng giọng nói"
+                        : !microphoneEnabled
+                          ? "Bật mic để nhận dạng giọng nói"
+                          : sttConsent
+                            ? room.realtimeEnabled
+                              ? "Đang nhận dạng giọng nói từ mic"
+                              : "Đã bật mic · chờ host cho phép nhận dạng"
+                            : "Bật nhận dạng giọng nói từ mic"}
                     {" · "}
                     {targetLanguages.find((language) => language.code === meetingTargetLanguage)?.name || meetingTargetLanguage.toUpperCase()}
                     {" · Ctrl/Cmd+Enter gửi"}

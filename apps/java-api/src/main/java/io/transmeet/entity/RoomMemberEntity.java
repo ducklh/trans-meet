@@ -20,6 +20,7 @@ public class RoomMemberEntity {
     @Column(nullable = false) public String role;
     @Column(nullable = false) public String status;
     @Column(nullable = false) public boolean sttConsent;
+    @Column(nullable = false) public boolean systemAudioConsent;
     @Column(nullable = false) public boolean receiveCaptions;
     public String sourceLanguage;
     @Column(nullable = false) public String targetLanguage;

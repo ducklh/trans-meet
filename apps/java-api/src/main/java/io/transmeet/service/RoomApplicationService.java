@@ -116,6 +116,7 @@ public class RoomApplicationService {
         host.role = "host";
         host.status = "approved";
         host.sttConsent = false;
+        host.systemAudioConsent = false;
         host.receiveCaptions = false;
         host.sourceLanguage = user.preferredLanguage;
         host.targetLanguage = user.preferredLanguage == null ? "en" : defaultTarget(user.preferredLanguage);
@@ -238,6 +239,7 @@ public class RoomApplicationService {
         member.leftAt = null;
         member.joinedAt = now;
         member.sttConsent = false;
+        member.systemAudioConsent = false;
         member.livekitIdentity = user.id + ":" + UUID.randomUUID();
         members.save(member);
         audit.record("room.rejoin_requested", user.id, room.id);
@@ -305,6 +307,7 @@ public class RoomApplicationService {
                 member.status = "left";
                 member.leftAt = AuthService.utcNow();
                 member.sttConsent = false;
+                member.systemAudioConsent = false;
                 liveKit.disconnectIdentity(room.id, member.livekitIdentity);
             });
             members.saveAll(active);
@@ -346,6 +349,7 @@ public class RoomApplicationService {
         member.leftAt = AuthService.utcNow();
         member.status = member.status.equals("pending") ? "rejected" : "left";
         member.sttConsent = false;
+        member.systemAudioConsent = false;
         members.save(member);
         audit.record(member.status.equals("rejected") ? "room.member_rejected" : "room.member_left", user.id, id);
         liveKit.disconnectIdentity(id, member.livekitIdentity);
@@ -366,6 +370,7 @@ public class RoomApplicationService {
         member.status = "kicked";
         member.leftAt = AuthService.utcNow();
         member.sttConsent = false;
+        member.systemAudioConsent = false;
         members.save(member);
         audit.record("room.member_kicked", user.id, member.id);
         liveKit.disconnectIdentity(room.id, member.livekitIdentity);
@@ -393,6 +398,7 @@ public class RoomApplicationService {
         for (RoomMemberEntity member : active) {
             member.leftAt = now;
             member.sttConsent = false;
+            member.systemAudioConsent = false;
             member.status = member.status.equals("pending") ? "rejected" : "left";
             liveKit.disconnectIdentity(room.id, member.livekitIdentity);
         }
@@ -463,6 +469,7 @@ public class RoomApplicationService {
         }
         RoomMemberEntity member = activeMember(id, user.id);
         if (body.sttConsent() != null) member.sttConsent = body.sttConsent();
+        if (body.systemAudioConsent() != null) member.systemAudioConsent = body.systemAudioConsent();
         if (body.receiveCaptions() != null) member.receiveCaptions = body.receiveCaptions();
         if (body.sourceLanguage() != null) {
             member.sourceLanguage = body.sourceLanguage().equals("auto") ? null : body.sourceLanguage();
@@ -478,6 +485,7 @@ public class RoomApplicationService {
         operations.publish(id, "control", Map.of("type", "member-preferences-updated"));
         Map<String, Object> response = new LinkedHashMap<>();
         response.put("sttConsent", member.sttConsent);
+        response.put("systemAudioConsent", member.systemAudioConsent);
         response.put("receiveCaptions", member.receiveCaptions);
         response.put("sourceLanguage", member.sourceLanguage);
         response.put("targetLanguage", member.targetLanguage);
@@ -493,23 +501,26 @@ public class RoomApplicationService {
             throw invalid("Message is required and must be at most 2000 characters.");
         }
         RoomMemberEntity sender = activeMember(id, user.id);
-        return createChatMessage(id, sender, body.text(), body.sourceLanguage(), null);
+        return createChatMessage(id, sender, body.text(), body.sourceLanguage(), null, null);
     }
 
     @Transactional
     public org.springframework.http.ResponseEntity<Map<String, Object>> sendSpeechChat(
-            String id, String senderId, String text, String utteranceId) {
+            String id, String senderId, String text, String utteranceId, String audioSource) {
         if (text == null || text.isBlank() || text.length() > 2000) {
             throw invalid("Message is required and must be at most 2000 characters.");
         }
         RoomMemberEntity sender = activeMember(id, senderId);
-        return createChatMessage(id, sender, text, sender.sourceLanguage, utteranceId);
+        return createChatMessage(id, sender, text, sender.sourceLanguage, utteranceId, audioSource);
     }
 
     private org.springframework.http.ResponseEntity<Map<String, Object>> createChatMessage(
-            String id, RoomMemberEntity sender, String rawText, String requestedSourceLanguage, String utteranceId) {
+            String id, RoomMemberEntity sender, String rawText, String requestedSourceLanguage,
+            String utteranceId, String audioSource) {
         RoomEntity room = activeRoom(id);
-        if (utteranceId != null && (!room.realtimeEnabled || !sender.sttConsent)) {
+        boolean sourceConsented = "microphone".equals(audioSource)
+                ? sender.sttConsent : "system_audio".equals(audioSource) && sender.systemAudioConsent;
+        if (utteranceId != null && (!room.realtimeEnabled || !sourceConsented)) {
             throw new ApiException(HttpStatus.FORBIDDEN, "FORBIDDEN",
                     "Speech recognition is not enabled for this member.");
         }
@@ -546,6 +557,7 @@ public class RoomApplicationService {
         message.senderId = sender.userId;
         message.sourceText = text;
         message.sourceLanguage = sourceLanguage;
+        message.audioSource = audioSource == null ? "text" : audioSource;
         message.status = "PENDING";
         message.createdAt = createdAt;
         messages.save(message);
@@ -607,6 +619,7 @@ public class RoomApplicationService {
             value.put("senderId", item.senderId == null ? "" : item.senderId);
             value.put("sourceText", item.sourceText);
             value.put("sourceLanguage", item.sourceLanguage);
+            value.put("audioSource", item.audioSource);
             value.put("targetLanguage", translation == null ? null : translation.targetLanguage);
             value.put("translatedText", translation == null ? null : translation.translatedText);
             value.put("translationStatus", item.status.equals("PENDING") ? "pending"
@@ -675,6 +688,7 @@ public class RoomApplicationService {
                 && !properties.translation().geminiApiKey().isBlank());
         response.put("role", member.role);
         response.put("sttConsent", member.sttConsent);
+        response.put("systemAudioConsent", member.systemAudioConsent);
         response.put("receiveCaptions", member.receiveCaptions);
         response.put("sourceLanguage", member.sourceLanguage);
         response.put("targetLanguage", member.targetLanguage);
@@ -720,6 +734,7 @@ public class RoomApplicationService {
                 ? message.sourceLanguage : translation.detectedSourceLanguage());
         event.put("targetLanguage", targetLanguage);
         event.put("translatedText", translation.translatedText());
+        event.put("audioSource", message.audioSource);
         event.put("createdAt", iso(createdAt));
         if (utteranceId != null) event.put("utteranceId", utteranceId);
         return event;

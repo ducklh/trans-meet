@@ -25,7 +25,9 @@ public final class ApiDtos {
 
     public static record RealtimeRequest(Boolean enabled) {}
 
-    public static record RoomPreferencesRequest(Boolean sttConsent, Boolean receiveCaptions, String sourceLanguage, String targetLanguage) {}
+    public static record RoomPreferencesRequest(
+            Boolean sttConsent, Boolean systemAudioConsent, Boolean receiveCaptions,
+            String sourceLanguage, String targetLanguage) {}
 
     public static record ApproveMemberRequest(String userId, String action) {}
 
@@ -35,7 +37,8 @@ public final class ApiDtos {
 
     public static record ChatSendRequest(String text, String sourceLanguage) {}
 
-    public static record AgentSpeechChatRequest(String livekitIdentity, String utteranceId, String text) {}
+    public static record AgentSpeechChatRequest(
+            String livekitIdentity, String utteranceId, String text, String audioSource) {}
 
     public static record CreateDocumentRequest(String filename, String targetLanguage, String sourceLanguage) {}
 
@@ -45,6 +48,7 @@ public final class ApiDtos {
             String livekitIdentity,
             String userId,
             boolean sttConsent,
+            boolean systemAudioConsent,
             String sourceLanguage,
             String targetLanguage) {}
 

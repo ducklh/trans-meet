@@ -16,6 +16,7 @@ public class RoomChatMessageEntity {
     public String senderId;
     @Column(nullable = false, columnDefinition = "TEXT") public String sourceText;
     public String sourceLanguage;
+    @Column(nullable = false) public String audioSource;
     @Column(nullable = false) public String status;
     @Column(nullable = false) public LocalDateTime createdAt;
     public RoomChatMessageEntity() {}

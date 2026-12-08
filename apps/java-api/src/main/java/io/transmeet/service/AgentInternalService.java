@@ -42,7 +42,7 @@ public class AgentInternalService {
         List<AgentMemberState> activeMembers = members.findByRoomIdAndStatusAndLeftAtIsNull(roomId, "approved")
                 .stream()
                 .map(member -> new AgentMemberState(member.livekitIdentity, member.userId, member.sttConsent,
-                        member.sourceLanguage, member.targetLanguage))
+                        member.systemAudioConsent, member.sourceLanguage, member.targetLanguage))
                 .toList();
         return new AgentRoomState(active, activeMembers);
     }
@@ -52,7 +52,8 @@ public class AgentInternalService {
         authorize(token);
         if (body == null || body.livekitIdentity() == null || body.livekitIdentity().isBlank()
                 || body.text() == null || body.text().isBlank() || body.text().length() > 2000
-                || body.utteranceId() == null) {
+                || body.utteranceId() == null
+                || !("microphone".equals(body.audioSource()) || "system_audio".equals(body.audioSource()))) {
             throw new ApiException(HttpStatus.BAD_REQUEST, "INVALID_REQUEST", "Speech message is invalid.");
         }
         try {
@@ -66,12 +67,14 @@ public class AgentInternalService {
                 .findFirst()
                 .orElseThrow(() -> new ApiException(HttpStatus.FORBIDDEN, "FORBIDDEN",
                         "Speech recognition is not enabled for this member."));
-        if (!current.active() || !speaker.sttConsent()) {
+        boolean consented = "microphone".equals(body.audioSource())
+                ? speaker.sttConsent() : speaker.systemAudioConsent();
+        if (!current.active() || !consented) {
             throw new ApiException(HttpStatus.FORBIDDEN, "FORBIDDEN",
                     "Speech recognition is not enabled for this member.");
         }
         return roomApplicationService.sendSpeechChat(
-                roomId, speaker.userId(), body.text(), body.utteranceId());
+                roomId, speaker.userId(), body.text(), body.utteranceId(), body.audioSource());
     }
 
     private void authorize(String token) {

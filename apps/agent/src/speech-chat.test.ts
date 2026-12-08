@@ -33,6 +33,14 @@ test("speech transcript segments update in place until the silence timeout", () 
   assert.notEqual(buffer.update("item-3", "Câu mới", false).utteranceId, nextSegment.utteranceId);
 });
 
+test("transcript buffers retain their audio source", () => {
+  const microphoneBuffer = createSpeechTranscriptBuffer("speaker-1");
+  const systemAudioBuffer = createSpeechTranscriptBuffer("speaker-1", "system_audio");
+
+  assert.equal(microphoneBuffer.update("mic-item", "Hello", false).audioSource, "microphone");
+  assert.equal(systemAudioBuffer.update("system-item", "Hello", false).audioSource, "system_audio");
+});
+
 test("a provider item ID arriving after an anonymous partial does not duplicate its text", () => {
   const buffer = createSpeechTranscriptBuffer("speaker-1");
   buffer.update(null, "Xin", false);

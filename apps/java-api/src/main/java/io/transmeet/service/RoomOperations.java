@@ -75,6 +75,7 @@ public class RoomOperations {
                 member.status = "left";
                 member.leftAt = now;
                 member.sttConsent = false;
+                member.systemAudioConsent = false;
                 liveKit.disconnectIdentity(room.id, member.livekitIdentity);
             }
             members.saveAll(active);
@@ -87,6 +88,7 @@ public class RoomOperations {
                     member.status = "left";
                     member.leftAt = now;
                     member.sttConsent = false;
+                    member.systemAudioConsent = false;
                     members.save(member);
                     liveKit.disconnectIdentity(member.roomId, member.livekitIdentity);
                 });
