@@ -215,8 +215,9 @@ async function startSpeakerSession(
   audioSource: SpeechAudioSource;
 } | null> {
   const publication = getAudioPublication(room, livekitIdentity, audioSource);
-  if (!(publication?.track instanceof RemoteAudioTrack)) return null;
+  if (!publication) return null;
   publication.setSubscribed(true);
+  if (!(publication.track instanceof RemoteAudioTrack)) return null;
   const session = new AgentSession({
     stt: new google.beta.GeminiSTT({
       apiKey: process.env.GEMINI_API_KEY,
@@ -389,6 +390,7 @@ async function runAgent(ctx: JobContext): Promise<void> {
   ctx.room.on(RoomEvent.ParticipantConnected, () => void reconcile());
   ctx.room.on(RoomEvent.ParticipantDisconnected, () => void reconcile());
   ctx.room.on(RoomEvent.TrackPublished, () => void reconcile());
+  ctx.room.on(RoomEvent.TrackSubscribed, () => void reconcile());
   ctx.room.on(RoomEvent.TrackUnpublished, () => void reconcile());
   await reconcile();
   await new Promise<void>((resolve) => ctx.room.once(RoomEvent.Disconnected, () => resolve()));
