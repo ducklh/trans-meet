@@ -237,7 +237,18 @@ public class TranslationService {
             }
             String text = response == null ? null : response.path("translatedText").asText(null);
             if (response == null || text == null || text.isBlank()) {
-                throw unavailable("Google Apps Script Translation returned an invalid result.");
+                String responseShape;
+                if (response == null) {
+                    responseShape = "empty response";
+                } else if (response.isObject()) {
+                    List<String> fields = new ArrayList<>();
+                    response.fieldNames().forEachRemaining(fields::add);
+                    responseShape = "JSON object with fields " + fields.stream().limit(10).toList();
+                } else {
+                    responseShape = "JSON " + response.getNodeType();
+                }
+                throw unavailable("Google Apps Script response must contain a non-empty top-level "
+                        + "'translatedText'; received " + responseShape + ".");
             }
             String detected = response.path("detectedSourceLanguage").asText(null);
             return new TranslationResult(text, detected == null ? sourceLanguage : detected,

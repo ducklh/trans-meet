@@ -238,7 +238,10 @@ export class GoogleAppsScriptTranslationProvider implements TranslationProvider 
         throw new ProviderError("PROVIDER_UNAVAILABLE", message);
       }
       if (!body.translatedText?.trim()) {
-        throw new ProviderError("PROVIDER_UNAVAILABLE", "Google Apps Script Translation returned an empty result.");
+        throw new ProviderError(
+          "PROVIDER_UNAVAILABLE",
+          `Google Apps Script response must contain a non-empty top-level translatedText; received fields: ${Object.keys(body).slice(0, 10).join(", ")}.`
+        );
       }
       return {
         translatedText: body.translatedText,
