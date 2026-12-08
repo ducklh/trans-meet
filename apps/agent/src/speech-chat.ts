@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 
-export const SPEECH_CHAT_IDLE_TIMEOUT_MS = 3500;
+export const SPEECH_CHAT_IDLE_TIMEOUT_MS = 2000;
+export const SPEECH_CHAT_MAX_MESSAGE_LENGTH = 600;
 
 export interface SpeechTranscriptEvent {
   type: "speech-transcript";
@@ -25,6 +26,66 @@ export interface SpeechTranslationEvent {
 export interface FinalizedSpeechMessage {
   utteranceId: string;
   sourceText: string;
+}
+
+function splitSpeechTextAtLimit(text: string, maxLength: number): { chunk: string; remainder: string } {
+  const lowerBound = Math.floor(maxLength * 0.6);
+  let splitAt = -1;
+
+  for (let index = maxLength - 1; index >= lowerBound; index -= 1) {
+    if (".!?;:".includes(text[index]) && /\s/.test(text[index + 1] ?? "")) {
+      splitAt = index + 1;
+      break;
+    }
+  }
+  if (splitAt < 0) {
+    for (let index = maxLength - 1; index >= lowerBound; index -= 1) {
+      if (index > 0 && /\s/.test(text[index])) {
+        splitAt = index;
+        break;
+      }
+    }
+  }
+  if (splitAt <= 0) {
+    splitAt = maxLength;
+    const lastCodeUnit = text.charCodeAt(splitAt - 1);
+    const nextCodeUnit = text.charCodeAt(splitAt);
+    if (lastCodeUnit >= 0xd800 && lastCodeUnit <= 0xdbff && nextCodeUnit >= 0xdc00 && nextCodeUnit <= 0xdfff) {
+      splitAt -= 1;
+    }
+  }
+
+  return {
+    chunk: text.slice(0, splitAt).trim(),
+    remainder: text.slice(splitAt).trim()
+  };
+}
+
+export function splitSpeechText(text: string, maxLength = SPEECH_CHAT_MAX_MESSAGE_LENGTH): string[] {
+  if (!Number.isInteger(maxLength) || maxLength < 1) {
+    throw new Error("Speech message maximum length must be a positive integer.");
+  }
+
+  const chunks: string[] = [];
+  let remaining = text.trim();
+  while (remaining.length > maxLength) {
+    const split = splitSpeechTextAtLimit(remaining, maxLength);
+    if (!split.chunk) throw new Error("Unable to split speech text within the maximum message length.");
+    chunks.push(split.chunk);
+    remaining = split.remainder;
+  }
+  if (remaining) chunks.push(remaining);
+  return chunks;
+}
+
+export function splitFinalizedSpeechMessage(
+  message: FinalizedSpeechMessage,
+  maxLength = SPEECH_CHAT_MAX_MESSAGE_LENGTH
+): FinalizedSpeechMessage[] {
+  return splitSpeechText(message.sourceText, maxLength).map((sourceText, index) => ({
+    utteranceId: index === 0 ? message.utteranceId : randomUUID(),
+    sourceText
+  }));
 }
 
 const geminiSttLanguages: Readonly<Record<string, string>> = {
@@ -54,9 +115,9 @@ export function createSpeechTranscriptBuffer(
   let anonymousItemNumber = 0;
   let currentAnonymousItem: string | null = null;
   let previousAnonymousItemWasFinal = false;
-  const segments = new Map<string, string>();
+  const segments = new Map<string, { text: string; isFinal: boolean }>();
 
-  const sourceText = () => [...segments.values()].filter(Boolean).join(" ");
+  const sourceText = () => [...segments.values()].map(({ text }) => text).filter(Boolean).join(" ");
 
   return {
     update(itemId: string | null, transcript: string, isFinal: boolean): SpeechTranscriptEvent {
@@ -85,7 +146,7 @@ export function createSpeechTranscriptBuffer(
         previousAnonymousItemWasFinal = isFinal;
       }
 
-      segments.set(segmentId, transcript.trim());
+      segments.set(segmentId, { text: transcript.trim(), isFinal });
       revision += 1;
       return {
         type: "speech-transcript",
@@ -97,6 +158,35 @@ export function createSpeechTranscriptBuffer(
         isFinal,
         createdAt: new Date().toISOString()
       };
+    },
+    takeFinalizedChunks(maxLength = SPEECH_CHAT_MAX_MESSAGE_LENGTH): FinalizedSpeechMessage[] {
+      if (!Number.isInteger(maxLength) || maxLength < 1) {
+        throw new Error("Speech message maximum length must be a positive integer.");
+      }
+
+      const chunks: FinalizedSpeechMessage[] = [];
+      while (true) {
+        const stableSegments: Array<[string, { text: string; isFinal: boolean }]> = [];
+        for (const entry of segments) {
+          if (!entry[1].isFinal) break;
+          stableSegments.push(entry);
+        }
+        const stableText = stableSegments.map(([, segment]) => segment.text).filter(Boolean).join(" ");
+        if (stableText.length <= maxLength) break;
+
+        const { chunk, remainder } = splitSpeechTextAtLimit(stableText, maxLength);
+        if (!chunk) throw new Error("Unable to split speech text within the maximum message length.");
+        chunks.push({ utteranceId: randomUUID(), sourceText: chunk });
+
+        const firstSegmentId = stableSegments[0]?.[0];
+        if (firstSegmentId && remainder) {
+          segments.set(firstSegmentId, { text: remainder, isFinal: true });
+          for (const [segmentId] of stableSegments.slice(1)) segments.delete(segmentId);
+        } else {
+          for (const [segmentId] of stableSegments) segments.delete(segmentId);
+        }
+      }
+      return chunks;
     },
     finalize(): FinalizedSpeechMessage | null {
       if (!utteranceId) return null;

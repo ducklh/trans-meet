@@ -21,9 +21,11 @@ import {
 import { ReadableStream as NodeReadableStream } from "node:stream/web";
 import { Redis } from "ioredis";
 import {
+  SPEECH_CHAT_MAX_MESSAGE_LENGTH,
   createSpeechSilenceDebouncer,
   createSpeechTranscriptBuffer,
   getGeminiSttLanguage,
+  splitFinalizedSpeechMessage,
   type SpeechTranslationEvent,
   type SpeechTranscriptEvent
 } from "./speech-chat.js";
@@ -228,19 +230,25 @@ async function startSpeakerSession(
   session.input.audio = new LiveKitTrackAudioInput(publication.track);
   const transcriptBuffer = createSpeechTranscriptBuffer(livekitIdentity, audioSource);
   let transcriptPublishQueue = Promise.resolve();
+  const queueSpeechMessage = (finalized: { utteranceId: string; sourceText: string }) => {
+    const queued = transcriptPublishQueue.then(async () => {
+      await publishSpeechTranslation(
+        roomId, livekitIdentity, audioSource, finalized.utteranceId, finalized.sourceText
+      );
+      await sendSpeechMessage(
+        roomId, livekitIdentity, audioSource, finalized.utteranceId, finalized.sourceText
+      );
+    });
+    transcriptPublishQueue = queued.catch((error: unknown) =>
+      onTranscriptFailure(error, finalized.utteranceId)
+    );
+  };
   const silenceDebouncer = createSpeechSilenceDebouncer(() => {
     const finalized = transcriptBuffer.finalize();
     if (!finalized) return;
-    void transcriptPublishQueue
-      .then(async () => {
-        await publishSpeechTranslation(
-          roomId, livekitIdentity, audioSource, finalized.utteranceId, finalized.sourceText
-        );
-        await sendSpeechMessage(
-          roomId, livekitIdentity, audioSource, finalized.utteranceId, finalized.sourceText
-        );
-      })
-      .catch((error: unknown) => onTranscriptFailure(error, finalized.utteranceId));
+    for (const message of splitFinalizedSpeechMessage(finalized, SPEECH_CHAT_MAX_MESSAGE_LENGTH)) {
+      queueSpeechMessage(message);
+    }
   });
   session.on(AgentSessionEventTypes.UserInputTranscribed, (event) => {
     const transcript = event.transcript.trim();
@@ -252,6 +260,11 @@ async function startSpeakerSession(
     transcriptPublishQueue = publish.catch((error: unknown) =>
       onTranscriptFailure(error, transcriptEvent.utteranceId)
     );
+    if (event.isFinal) {
+      for (const message of transcriptBuffer.takeFinalizedChunks(SPEECH_CHAT_MAX_MESSAGE_LENGTH)) {
+        queueSpeechMessage(message);
+      }
+    }
     silenceDebouncer.reset();
   });
   session.on(AgentSessionEventTypes.Error, () => {

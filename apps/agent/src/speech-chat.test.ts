@@ -4,7 +4,10 @@ import {
   createSpeechSilenceDebouncer,
   createSpeechTranscriptBuffer,
   getGeminiSttLanguage,
-  SPEECH_CHAT_IDLE_TIMEOUT_MS
+  SPEECH_CHAT_IDLE_TIMEOUT_MS,
+  SPEECH_CHAT_MAX_MESSAGE_LENGTH,
+  splitFinalizedSpeechMessage,
+  splitSpeechText
 } from "./speech-chat.js";
 
 test("Gemini speech recognition uses the selected language and auto-detects only when requested", () => {
@@ -50,7 +53,48 @@ test("a provider item ID arriving after an anonymous partial does not duplicate 
   assert.equal(buffer.finalize()?.sourceText, "Xin chào");
 });
 
-test("speech chat waits for 3.5 seconds after the last transcript update", (context) => {
+test("long speech is split at natural boundaries without exceeding the message limit", () => {
+  const text = `${"Câu nói dài. ".repeat(170)}kết thúc.`;
+  const chunks = splitSpeechText(text);
+
+  assert.ok(chunks.length > 1);
+  assert.ok(chunks.every((chunk) => chunk.length <= SPEECH_CHAT_MAX_MESSAGE_LENGTH));
+  assert.equal(chunks.join(" "), text.trim());
+});
+
+test("speech chunks do not split a surrogate pair", () => {
+  const chunks = splitSpeechText(`${"a".repeat(SPEECH_CHAT_MAX_MESSAGE_LENGTH - 1)}😀cuối`);
+
+  assert.equal(chunks[0].length, SPEECH_CHAT_MAX_MESSAGE_LENGTH - 1);
+  assert.equal(chunks[1], "😀cuối");
+});
+
+test("stable long speech is sent while listening continues with the remaining text", () => {
+  const buffer = createSpeechTranscriptBuffer("speaker-1");
+  buffer.update("item-1", "a".repeat(30), false);
+  assert.deepEqual(buffer.takeFinalizedChunks(20), []);
+
+  buffer.update("item-1", "a".repeat(30), true);
+  const [chunk] = buffer.takeFinalizedChunks(20);
+
+  assert.equal(chunk.sourceText, "a".repeat(20));
+  assert.equal(chunk.sourceText.length <= 20, true);
+  assert.equal(buffer.finalize()?.sourceText, "a".repeat(10));
+});
+
+test("remaining text is split into individually bounded messages after silence", () => {
+  const messages = splitFinalizedSpeechMessage({
+    utteranceId: "utterance-1",
+    sourceText: "b".repeat(45)
+  }, 20);
+
+  assert.deepEqual(messages.map((message) => message.sourceText.length), [20, 20, 5]);
+  assert.equal(messages[0].utteranceId, "utterance-1");
+  assert.notEqual(messages[1].utteranceId, messages[0].utteranceId);
+  assert.equal(messages.map((message) => message.sourceText).join(""), "b".repeat(45));
+});
+
+test("speech chat waits for 2 seconds after the last transcript update", (context) => {
   context.mock.timers.enable({ apis: ["setTimeout"] });
   let finalized = 0;
   const debouncer = createSpeechSilenceDebouncer(() => { finalized += 1; });
