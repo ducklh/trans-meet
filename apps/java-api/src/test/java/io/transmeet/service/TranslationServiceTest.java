@@ -1,6 +1,7 @@
 package io.transmeet.service;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
@@ -72,6 +73,33 @@ class TranslationServiceTest {
         assertEquals("Xin chào", result.translatedText());
         assertEquals("google-apps-script", result.provider());
         assertEquals("LanguageApp", result.model());
+        server.verify();
+    }
+
+    @Test
+    void appsScriptTokenRejectionExplainsWhichConfigurationMustMatch() {
+        TransMeetProperties properties = mock(TransMeetProperties.class);
+        when(properties.translation()).thenReturn(new TransMeetProperties.Translation(
+                "google-apps-script", "[]", null, null, null, null,
+                "https://script.google.com/macros/s/test/exec", "test-token", 20000));
+        SensitiveTermRepository sensitiveTerms = mock(SensitiveTermRepository.class);
+        when(sensitiveTerms.findAllByOrderByCreatedAtDesc()).thenReturn(List.of());
+
+        RestClient.Builder clientBuilder = RestClient.builder();
+        MockRestServiceServer server = MockRestServiceServer.bindTo(clientBuilder).build();
+        server.expect(requestTo("https://script.google.com/macros/s/test/exec"))
+                .andRespond(withSuccess("""
+                        {"error":"unauthorized"}
+                        """, MediaType.APPLICATION_JSON));
+        TranslationService service = new TranslationService(
+                properties, clientBuilder.build(), new ObjectMapper(), sensitiveTerms);
+
+        TranslationFailure failure = assertThrows(
+                TranslationFailure.class,
+                () -> service.translate(new TranslationInput("Hello", "en", "vi")));
+
+        assertTrue(failure.getMessage().contains("GOOGLE_APPS_SCRIPT_TOKEN"));
+        assertTrue(failure.getMessage().contains("TRANSLATION_API_TOKEN"));
         server.verify();
     }
 }

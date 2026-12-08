@@ -224,8 +224,19 @@ public class TranslationService {
                     .body(body)
                     .retrieve()
                     .body(JsonNode.class);
+            if (response != null && response.has("error")) {
+                String message = switch (response.path("error").asText()) {
+                    case "unauthorized" ->
+                            "Google Apps Script rejected the token. Verify GOOGLE_APPS_SCRIPT_TOKEN matches "
+                                    + "the TRANSLATION_API_TOKEN Script Property.";
+                    case "invalid_request" ->
+                            "Google Apps Script rejected the request. Check the target language and input.";
+                    default -> "Google Apps Script returned an error response.";
+                };
+                throw unavailable(message);
+            }
             String text = response == null ? null : response.path("translatedText").asText(null);
-            if (response == null || response.has("error") || text == null || text.isBlank()) {
+            if (response == null || text == null || text.isBlank()) {
                 throw unavailable("Google Apps Script Translation returned an invalid result.");
             }
             String detected = response.path("detectedSourceLanguage").asText(null);

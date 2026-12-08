@@ -229,7 +229,15 @@ export class GoogleAppsScriptTranslationProvider implements TranslationProvider 
         throw new ProviderError("PROVIDER_UNAVAILABLE", "Google Apps Script Translation is unavailable.");
       }
       const body = await response.json() as GoogleAppsScriptResponse;
-      if (body.error || !body.translatedText?.trim()) {
+      if (body.error) {
+        const message = body.error === "unauthorized"
+          ? "Google Apps Script rejected the token. Verify GOOGLE_APPS_SCRIPT_TOKEN matches the TRANSLATION_API_TOKEN Script Property."
+          : body.error === "invalid_request"
+            ? "Google Apps Script rejected the request. Check the target language and input."
+            : "Google Apps Script returned an error response.";
+        throw new ProviderError("PROVIDER_UNAVAILABLE", message);
+      }
+      if (!body.translatedText?.trim()) {
         throw new ProviderError("PROVIDER_UNAVAILABLE", "Google Apps Script Translation returned an empty result.");
       }
       return {

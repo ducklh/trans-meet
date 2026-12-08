@@ -145,6 +145,21 @@ test("Apps Script adapter reports missing endpoint or token without making a req
   );
 });
 
+test("Apps Script adapter explains token rejection without exposing the token", async () => {
+  process.env.GOOGLE_APPS_SCRIPT_URL = "https://script.google.com/macros/s/test/exec";
+  process.env.GOOGLE_APPS_SCRIPT_TOKEN = "private-test-token";
+  const provider = new GoogleAppsScriptTranslationProvider(async () =>
+    new Response(JSON.stringify({ error: "unauthorized" }))
+  );
+
+  await assert.rejects(
+    provider.translate({ text: "Hello", targetLanguage: "vi" }),
+    (error) => error instanceof ProviderError &&
+      error.message.includes("TRANSLATION_API_TOKEN") &&
+      !error.message.includes("private-test-token")
+  );
+});
+
 test("mock provider follows the shared contract and is selected only when explicit", async () => {
   process.env.NODE_ENV = "test";
   process.env.TRANSLATION_PROVIDER = "mock";
