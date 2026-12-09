@@ -50,5 +50,6 @@ For documentation-only changes, update the map only if its guidance or system fa
 
 ## Change log
 
+- 2026-12-09: Configured Compose to limit concurrent engine operations for sequential service builds.
 - 2026-12-09: Added opt-in STT noise filtering and host/automatic room deletion behavior.
 - 2026-12-09: Added this repository map and persistent maintenance guidance; no source code changed.

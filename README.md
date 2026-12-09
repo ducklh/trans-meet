@@ -10,9 +10,10 @@ Image ClamAV hiện chỉ có bản `linux/amd64`; trên máy Apple Silicon, Doc
 
 ```sh
 cp .env.example .env
-docker compose up --build
+docker compose up --build -d
 ```
 
+- `COMPOSE_PARALLEL_LIMIT=1` limits Compose to one concurrent engine operation, so service builds are submitted sequentially. Compose reads it from `.env`; if `.env` already exists, add this setting there.
 - Backend API là Java 21 + Spring Boot 3; persistence dùng Spring Data JPA và Flyway trên schema PostgreSQL hiện có.
 - Java xử lý hàng đợi tài liệu lưu trong PostgreSQL bằng worker poll có khóa `SKIP LOCKED`.
 - Rate limit theo IP và endpoint: auth 20 request/15 phút; dịch văn bản 60 request/phút; gửi chat 30 request/phút; tài liệu/upload/phòng 20 request/15 phút; API còn lại 240 request/phút.
