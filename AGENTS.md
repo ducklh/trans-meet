@@ -50,6 +50,7 @@ For documentation-only changes, update the map only if its guidance or system fa
 
 ## Change log
 
+- 2026-12-09: Pruned development dependencies from the agent runtime image.
 - 2026-12-09: Increased npm download concurrency for the agent image build.
 - 2026-12-09: Configured Compose to limit concurrent engine operations for sequential service builds.
 - 2026-12-09: Added opt-in STT noise filtering and host/automatic room deletion behavior.

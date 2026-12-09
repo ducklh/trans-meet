@@ -16,6 +16,7 @@ COPY apps/agent/src ./apps/agent/src
 RUN npm run build --workspace @trans-meet/shared
 RUN npm run build --workspace @trans-meet/translation-provider
 RUN npm run build --workspace @trans-meet/agent
+RUN npm prune --omit=dev
 
 FROM node:24.11.1-bookworm-slim
 ENV NODE_ENV=production
