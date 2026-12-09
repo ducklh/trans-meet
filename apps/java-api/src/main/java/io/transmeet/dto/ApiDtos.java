@@ -27,7 +27,7 @@ public final class ApiDtos {
 
     public static record RoomPreferencesRequest(
             Boolean sttConsent, Boolean systemAudioConsent, Boolean receiveCaptions,
-            String sourceLanguage, String targetLanguage) {}
+            String sourceLanguage, String targetLanguage, Boolean noiseFilterEnabled) {}
 
     public static record ApproveMemberRequest(String userId, String action) {}
 
@@ -49,6 +49,7 @@ public final class ApiDtos {
             String userId,
             boolean sttConsent,
             boolean systemAudioConsent,
+            boolean noiseFilterEnabled,
             String sourceLanguage,
             String targetLanguage) {}
 

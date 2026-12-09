@@ -30,6 +30,7 @@ import {
   type SpeechTranslationEvent,
   type SpeechTranscriptEvent
 } from "./speech-chat.js";
+import { createNoiseFilter, NoiseFilterUnavailableError } from "./noise-filter.js";
 import { fileURLToPath } from "node:url";
 
 const redis = new Redis(process.env.REDIS_URL || "redis://localhost:6379", {
@@ -46,6 +47,7 @@ type AgentMemberState = {
   userId: string;
   sttConsent: boolean;
   systemAudioConsent: boolean;
+  noiseFilterEnabled: boolean;
   sourceLanguage: string | null;
   targetLanguage: string;
 };
@@ -53,9 +55,16 @@ type AgentMemberState = {
 type SpeechAudioSource = "microphone" | "system_audio";
 
 class LiveKitTrackAudioInput extends AudioInput {
-  constructor(track: RemoteAudioTrack) {
+  constructor(track: RemoteAudioTrack, noiseFilter?: Awaited<ReturnType<typeof createNoiseFilter>>) {
     super();
-    const reader = new AudioStream(track, { sampleRate: 16_000, numChannels: 1 }).getReader();
+    const reader = new AudioStream(track, noiseFilter
+      ? {
+          sampleRate: 48_000,
+          numChannels: 1,
+          frameSizeMs: 10,
+          noiseCancellation: noiseFilter
+        }
+      : { sampleRate: 16_000, numChannels: 1 }).getReader();
     this.multiStream.addInputStream(new NodeReadableStream({
       async pull(controller) {
         try {
@@ -208,6 +217,7 @@ async function startSpeakerSession(
   livekitIdentity: string,
   audioSource: SpeechAudioSource,
   sourceLanguage: string | null,
+  noiseFilterEnabled: boolean,
   room: Room,
   onTranscriptFailure: (error: unknown, utteranceId?: string) => void
 ): Promise<{
@@ -215,12 +225,22 @@ async function startSpeakerSession(
   publication: RemoteTrackPublication;
   silenceDebouncer: ReturnType<typeof createSpeechSilenceDebouncer>;
   sourceLanguage: string | null;
+  noiseFilterEnabled: boolean;
   audioSource: SpeechAudioSource;
 } | null> {
   const publication = getAudioPublication(room, livekitIdentity, audioSource);
   if (!publication) return null;
   publication.setSubscribed(true);
   if (!(publication.track instanceof RemoteAudioTrack)) return null;
+  let noiseFilter: Awaited<ReturnType<typeof createNoiseFilter>> | undefined;
+  if (noiseFilterEnabled) {
+    try {
+      noiseFilter = await createNoiseFilter();
+    } catch (error) {
+      publication.setSubscribed(false);
+      throw error;
+    }
+  }
   const session = new AgentSession({
     stt: new google.beta.GeminiSTT({
       apiKey: process.env.GEMINI_API_KEY,
@@ -228,7 +248,7 @@ async function startSpeakerSession(
       language: getGeminiSttLanguage(sourceLanguage)
     })
   });
-  session.input.audio = new LiveKitTrackAudioInput(publication.track);
+  session.input.audio = new LiveKitTrackAudioInput(publication.track, noiseFilter);
   const transcriptBuffer = createSpeechTranscriptBuffer(livekitIdentity, audioSource);
   let transcriptPublishQueue = Promise.resolve();
   const queueSpeechMessage = (finalized: { utteranceId: string; sourceText: string }) => {
@@ -295,7 +315,7 @@ async function startSpeakerSession(
       outputOptions: { audioEnabled: false, transcriptionEnabled: false },
       record: false
     });
-    return { session, publication, silenceDebouncer, sourceLanguage, audioSource };
+    return { session, publication, silenceDebouncer, sourceLanguage, noiseFilterEnabled, audioSource };
   } catch (error) {
     silenceDebouncer.cancel();
     publication.setSubscribed(false);
@@ -331,8 +351,10 @@ async function runAgent(ctx: JobContext): Promise<void> {
     publication: RemoteTrackPublication;
     silenceDebouncer: ReturnType<typeof createSpeechSilenceDebouncer>;
     sourceLanguage: string | null;
+    noiseFilterEnabled: boolean;
     audioSource: SpeechAudioSource;
   }>();
+  const failedNoiseFilterSessions = new Map<string, RemoteTrackPublication>();
   let reconciling = false;
   const reportFailure = (roomId: string, livekitIdentity: string) => (error: unknown, utteranceId?: string) => {
     const code = error instanceof Error ? error.message : "PROVIDER_UNAVAILABLE";
@@ -367,26 +389,54 @@ async function runAgent(ctx: JobContext): Promise<void> {
             : [];
         })
       );
+      for (const [sessionKey, publication] of failedNoiseFilterSessions) {
+        const current = activePublications.get(sessionKey);
+        if (
+          !current ||
+          !current.member.noiseFilterEnabled ||
+          current.publication !== publication
+        ) failedNoiseFilterSessions.delete(sessionKey);
+      }
       for (const [sessionKey, active] of sessions) {
         const current = activePublications.get(sessionKey);
         if (
           current?.publication === active.publication &&
-          current.member.sourceLanguage === active.sourceLanguage
+          current.member.sourceLanguage === active.sourceLanguage &&
+          current.member.noiseFilterEnabled === active.noiseFilterEnabled
         ) continue;
         await stopSpeakerSession(active);
         sessions.delete(sessionKey);
       }
       await Promise.all([...activePublications]
-        .filter(([sessionKey]) => !sessions.has(sessionKey))
+        .filter(([sessionKey, current]) =>
+          !sessions.has(sessionKey) &&
+          !(current.member.noiseFilterEnabled &&
+            failedNoiseFilterSessions.get(sessionKey) === current.publication)
+        )
         .map(async ([sessionKey, current]) => {
-        const active = await startSpeakerSession(
-          roomId,
-          current.member.livekitIdentity,
-          current.audioSource,
-          current.member.sourceLanguage,
-          ctx.room,
-          reportFailure(roomId, current.member.livekitIdentity)
-        );
+        let active: Awaited<ReturnType<typeof startSpeakerSession>>;
+        try {
+          active = await startSpeakerSession(
+            roomId,
+            current.member.livekitIdentity,
+            current.audioSource,
+            current.member.sourceLanguage,
+            current.member.noiseFilterEnabled,
+            ctx.room,
+            reportFailure(roomId, current.member.livekitIdentity)
+          );
+        } catch (error) {
+          if (!(error instanceof NoiseFilterUnavailableError)) throw error;
+          failedNoiseFilterSessions.set(sessionKey, current.publication);
+          console.error(JSON.stringify({
+            event: "noise_filter_initialization_failed",
+            roomId
+          }));
+          await publishSpeechError(
+            roomId, current.member.livekitIdentity, undefined, "NOISE_FILTER_UNAVAILABLE"
+          );
+          return;
+        }
         if (
           active &&
           ctx.room.remoteParticipants.has(current.member.livekitIdentity) &&

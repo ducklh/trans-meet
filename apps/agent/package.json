@@ -13,6 +13,7 @@
     "@livekit/agents": "^1.11.1",
     "@livekit/agents-plugin-google": "^1.11.1",
     "@livekit/rtc-node": "^1.2.2",
+    "@pipedog/audio-rnnoise-filter": "^0.11.0",
     "@google/genai": "^2.32.0",
     "@trans-meet/shared": "0.1.0",
     "@trans-meet/translation-provider": "0.1.0",

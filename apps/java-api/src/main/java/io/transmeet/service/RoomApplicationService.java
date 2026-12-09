@@ -169,7 +169,7 @@ public class RoomApplicationService {
         UserEntity user = auth.requireVerifiedUser(request);
         String name = body == null || body.name() == null ? "" : body.name().trim();
         if (name.isEmpty() || name.length() > 100) throw invalid("Room name must contain 1-100 characters.");
-        RoomEntity room = rooms.findById(id).filter(value -> value.hostId.equals(user.id))
+        RoomEntity room = rooms.findByIdForUpdate(id).filter(value -> value.hostId.equals(user.id))
                 .orElseThrow(() -> notFound("Room not found."));
         room.name = name;
         rooms.save(room);
@@ -187,6 +187,7 @@ public class RoomApplicationService {
                         AuthService.hash(inviteToken), AuthService.utcNow()).orElse(null);
         RoomEntity room = !code.isBlank() ? rooms.findByCode(code).orElse(null)
                 : invite == null ? null : rooms.findById(invite.roomId).orElse(null);
+        if (room != null) room = rooms.findByIdForUpdate(room.id).orElse(null);
         if (!inviteToken.isBlank() && (invite == null || (!code.isBlank() && !invite.roomId.equals(room == null ? null : room.id)))) {
             throw notFound("Invitation is invalid or expired.");
         }
@@ -229,7 +230,7 @@ public class RoomApplicationService {
     public Map<String, String> rejoin(HttpServletRequest request, String id) {
         UserEntity user = auth.requireVerifiedUser(request);
         LocalDateTime now = AuthService.utcNow();
-        RoomEntity room = rooms.findById(id)
+        RoomEntity room = rooms.findByIdForUpdate(id)
                 .filter(value -> value.closedAt == null && !value.locked && value.expiresAt.isAfter(now))
                 .orElseThrow(() -> new ApiException(HttpStatus.CONFLICT, "CONFLICT", "This room is no longer available to rejoin."));
         RoomMemberEntity member = members.findByRoomIdAndUserId(room.id, user.id)
@@ -262,7 +263,7 @@ public class RoomApplicationService {
         if (body == null || body.userId() == null || (!"approve".equals(body.action()) && !"reject".equals(body.action()))) {
             throw invalid("A member and approve/reject action are required.");
         }
-        RoomEntity room = rooms.findById(id).filter(value -> value.hostId.equals(user.id) && value.closedAt == null)
+        RoomEntity room = rooms.findByIdForUpdate(id).filter(value -> value.hostId.equals(user.id) && value.closedAt == null)
                 .orElseThrow(() -> notFound("Room not found."));
         boolean rejecting = "reject".equals(body.action());
         if (room.locked && !rejecting) {
@@ -295,7 +296,7 @@ public class RoomApplicationService {
             LockRoomRequest body) {
         UserEntity user = auth.requireUser(request);
         boolean locked = body == null || !Boolean.FALSE.equals(body.locked());
-        RoomEntity room = rooms.findById(id).filter(value -> value.hostId.equals(user.id) && value.closedAt == null)
+        RoomEntity room = rooms.findByIdForUpdate(id).filter(value -> value.hostId.equals(user.id) && value.closedAt == null)
                 .orElseThrow(() -> notFound("Room not found."));
         room.locked = locked;
         room.authVersion++;
@@ -320,7 +321,7 @@ public class RoomApplicationService {
     @Transactional
     public Map<String, String> rotateInvite(HttpServletRequest request, String id) {
         UserEntity user = auth.requireUser(request);
-        RoomEntity room = rooms.findById(id)
+        RoomEntity room = rooms.findByIdForUpdate(id)
                 .filter(value -> value.hostId.equals(user.id) && value.closedAt == null
                         && value.expiresAt.isAfter(AuthService.utcNow()))
                 .orElseThrow(() -> notFound("Room not found."));
@@ -340,6 +341,7 @@ public class RoomApplicationService {
     @Transactional
     public Map<String, Boolean> leave(HttpServletRequest request, String id) {
         UserEntity user = auth.requireUser(request);
+        rooms.findByIdForUpdate(id).orElseThrow(() -> notFound("Room not found."));
         RoomMemberEntity member = members.findByRoomIdAndUserId(id, user.id)
                 .filter(value -> value.leftAt == null)
                 .orElseThrow(() -> notFound("Room membership not found."));
@@ -361,7 +363,7 @@ public class RoomApplicationService {
             KickMemberRequest body) {
         UserEntity user = auth.requireUser(request);
         if (body == null || body.userId() == null) throw notFound("Room member not found.");
-        RoomEntity room = rooms.findById(id)
+        RoomEntity room = rooms.findByIdForUpdate(id)
                 .filter(value -> value.hostId.equals(user.id) && value.closedAt == null)
                 .orElseThrow(() -> notFound("Room member not found."));
         RoomMemberEntity member = members.findByRoomIdAndUserId(room.id, body.userId())
@@ -380,16 +382,39 @@ public class RoomApplicationService {
     @Transactional
     public Map<String, Boolean> close(HttpServletRequest request, String id) {
         UserEntity user = auth.requireUser(request);
-        RoomEntity room = rooms.findById(id)
+        RoomEntity room = rooms.findByIdForUpdate(id)
                 .filter(value -> value.hostId.equals(user.id) && value.closedAt == null)
                 .orElseThrow(() -> notFound("Room not found."));
+        boolean hasMessages = messages.countByRoomId(room.id) > 0;
+        closeRoom(room, user.id, !hasMessages);
+        if (!hasMessages) {
+            audit.record("room.auto_deleted", user.id, room.id);
+            rooms.delete(room);
+            return Map.of("ok", true, "deleted", true);
+        }
+        return Map.of("ok", true, "deleted", false);
+    }
+
+    @Transactional
+    public Map<String, Boolean> delete(HttpServletRequest request, String id) {
+        UserEntity user = auth.requireUser(request);
+        RoomEntity room = rooms.findByIdForUpdate(id)
+                .filter(value -> value.hostId.equals(user.id))
+                .orElseThrow(() -> notFound("Room not found."));
+        if (room.closedAt == null) closeRoom(room, user.id, true);
+        audit.record("room.deleted", user.id, room.id);
+        rooms.delete(room);
+        return Map.of("ok", true);
+    }
+
+    private void closeRoom(RoomEntity room, String userId, boolean deleted) {
         room.closedAt = AuthService.utcNow();
         room.realtimeEnabled = false;
         String dispatchId = room.realtimeDispatchId;
         room.realtimeDispatchId = null;
         room.authVersion++;
         rooms.save(room);
-        audit.record("room.closed", user.id, room.id);
+        audit.record("room.closed", userId, room.id);
         LocalDateTime now = AuthService.utcNow();
         invites.findByRoomIdAndRevokedAtIsNull(room.id).forEach(invite -> invite.revokedAt = now);
         invites.saveAll(invites.findByRoomIdAndRevokedAtIsNull(room.id));
@@ -404,16 +429,15 @@ public class RoomApplicationService {
         }
         members.saveAll(active);
         if (dispatchId != null) liveKit.deleteDispatch(dispatchId, room.id);
-        operations.publish(room.id, "events", Map.of("type", "room-closed"));
+        operations.publish(room.id, "events", Map.of("type", deleted ? "room-deleted" : "room-closed"));
         operations.publish(room.id, "control", Map.of("type", "room-closed"));
-        return Map.of("ok", true);
     }
     @Transactional
     public Map<String, Boolean> realtime(HttpServletRequest request, String id,
             RealtimeRequest body) {
         UserEntity user = auth.requireUser(request);
         if (body == null || body.enabled() == null) throw invalid("An enabled value is required.");
-        RoomEntity room = rooms.findById(id)
+        RoomEntity room = rooms.findByIdForUpdate(id)
                 .filter(value -> value.hostId.equals(user.id) && value.closedAt == null
                         && value.expiresAt.isAfter(AuthService.utcNow()))
                 .orElseThrow(() -> notFound("Room not found."));
@@ -443,7 +467,7 @@ public class RoomApplicationService {
             throw invalid("Room preferences are invalid.");
         }
         RoomMemberEntity member = activeMember(id, user.id);
-        RoomEntity room = activeRoom(id);
+        RoomEntity room = activeRoomForUpdate(id);
         if (body.sttConsent() != null) member.sttConsent = body.sttConsent();
         if (body.systemAudioConsent() != null) member.systemAudioConsent = body.systemAudioConsent();
         if (body.receiveCaptions() != null) member.receiveCaptions = body.receiveCaptions();
@@ -455,6 +479,7 @@ public class RoomApplicationService {
             member.targetLanguage = body.targetLanguage();
             member.languagePreferencesSet = true;
         }
+        if (body.noiseFilterEnabled() != null) member.noiseFilterEnabled = body.noiseFilterEnabled();
         members.save(member);
         if (Boolean.TRUE.equals(body.sttConsent()) || Boolean.TRUE.equals(body.systemAudioConsent())) {
             enableRealtime(room, user.id);
@@ -465,6 +490,7 @@ public class RoomApplicationService {
         Map<String, Object> response = new LinkedHashMap<>();
         response.put("sttConsent", member.sttConsent);
         response.put("systemAudioConsent", member.systemAudioConsent);
+        response.put("noiseFilterEnabled", member.noiseFilterEnabled);
         response.put("receiveCaptions", member.receiveCaptions);
         response.put("sourceLanguage", member.sourceLanguage);
         response.put("targetLanguage", member.targetLanguage);
@@ -560,6 +586,11 @@ public class RoomApplicationService {
                 int status = "PROVIDER_NOT_CONFIGURED".equals(exception.code) ? 503 : 502;
                 throw new ApiException(HttpStatus.valueOf(status), exception.code, exception.getMessage());
             }
+        }
+        RoomEntity roomForWrite = activeRoomForUpdate(id);
+        if (utteranceId != null && (!roomForWrite.realtimeEnabled || !sourceConsented)) {
+            throw new ApiException(HttpStatus.FORBIDDEN, "FORBIDDEN",
+                    "Speech recognition is not enabled for this member.");
         }
         LocalDateTime createdAt = AuthService.utcNow();
         RoomChatMessageEntity message = new RoomChatMessageEntity();
@@ -700,6 +731,7 @@ public class RoomApplicationService {
         response.put("role", member.role);
         response.put("sttConsent", member.sttConsent);
         response.put("systemAudioConsent", member.systemAudioConsent);
+        response.put("noiseFilterEnabled", member.noiseFilterEnabled);
         response.put("receiveCaptions", member.receiveCaptions);
         response.put("sourceLanguage", member.sourceLanguage);
         response.put("targetLanguage", member.targetLanguage);
@@ -718,6 +750,13 @@ public class RoomApplicationService {
     private RoomEntity activeRoom(String roomId) {
         LocalDateTime now = AuthService.utcNow();
         return rooms.findById(roomId)
+                .filter(room -> room.closedAt == null && room.expiresAt.isAfter(now))
+                .orElseThrow(() -> new ApiException(HttpStatus.FORBIDDEN, "FORBIDDEN", "Room is unavailable."));
+    }
+
+    private RoomEntity activeRoomForUpdate(String roomId) {
+        LocalDateTime now = AuthService.utcNow();
+        return rooms.findByIdForUpdate(roomId)
                 .filter(room -> room.closedAt == null && room.expiresAt.isAfter(now))
                 .orElseThrow(() -> new ApiException(HttpStatus.FORBIDDEN, "FORBIDDEN", "Room is unavailable."));
     }

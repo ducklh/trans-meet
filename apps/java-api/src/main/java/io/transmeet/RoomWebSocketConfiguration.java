@@ -300,8 +300,8 @@ class RoomWebSocketHandler extends TextWebSocketHandler {
                 socket.close(CloseStatus.POLICY_VIOLATION);
                 return;
             }
-            if ("room-closed".equals(type)) {
-                send(socket, "{\"type\":\"room-closed\"}");
+            if ("room-closed".equals(type) || "room-deleted".equals(type)) {
+                send(socket, "{\"type\":\"" + type + "\"}");
                 socket.close(CloseStatus.POLICY_VIOLATION);
                 return;
             }

@@ -9,6 +9,7 @@ import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 
 public interface RoomChatMessageRepository extends JpaRepository<RoomChatMessageEntity, String> {
+    long countByRoomId(String roomId);
     List<RoomChatMessageEntity> findByRoomIdOrderByCreatedAtDesc(String roomId, org.springframework.data.domain.Pageable pageable);
     List<RoomChatMessageEntity> findByRoomIdAndCreatedAtLessThanOrderByCreatedAtDesc(
             String roomId, LocalDateTime before, org.springframework.data.domain.Pageable pageable);

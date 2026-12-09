@@ -42,7 +42,8 @@ public class AgentInternalService {
         List<AgentMemberState> activeMembers = members.findByRoomIdAndStatusAndLeftAtIsNull(roomId, "approved")
                 .stream()
                 .map(member -> new AgentMemberState(member.livekitIdentity, member.userId, member.sttConsent,
-                        member.systemAudioConsent, member.sourceLanguage, member.targetLanguage))
+                        member.systemAudioConsent, member.noiseFilterEnabled,
+                        member.sourceLanguage, member.targetLanguage))
                 .toList();
         return new AgentRoomState(active, activeMembers);
     }

@@ -378,6 +378,7 @@ function App() {
   const [roomNameSaving, setRoomNameSaving] = useState(false);
   const [meetingHistoryRooms, setMeetingHistoryRooms] = useState<MeetingHistoryRoom[]>([]);
   const [meetingHistoryLoading, setMeetingHistoryLoading] = useState(false);
+  const [deletingRoomId, setDeletingRoomId] = useState<string | null>(null);
   const [roomHistoryRoom, setRoomHistoryRoom] = useState<MeetingHistoryRoom | null>(null);
   const [roomHistoryMessages, setRoomHistoryMessages] = useState<RoomChatMessage[]>([]);
   const [roomHistoryHasMore, setRoomHistoryHasMore] = useState(false);
@@ -388,6 +389,8 @@ function App() {
   const [roomLocked, setRoomLocked] = useState(false);
   const [sttConsent, setSttConsent] = useState(false);
   const [systemAudioConsent, setSystemAudioConsent] = useState(false);
+  const [noiseFilterEnabled, setNoiseFilterEnabled] = useState(false);
+  const [noiseFilterSaving, setNoiseFilterSaving] = useState(false);
   const [systemAudioSaving, setSystemAudioSaving] = useState(false);
   const [speechToggleSaving, setSpeechToggleSaving] = useState(false);
   const [meetingSourceLanguage, setMeetingSourceLanguage] = useState("auto");
@@ -683,9 +686,11 @@ function App() {
               setMessage("Bạn đã bị host đưa khỏi phòng họp.");
               return;
             }
-            if (event.type === "room-closed") {
+            if (event.type === "room-closed" || event.type === "room-deleted") {
               void leaveRoom(true);
-              setMessage("Phòng họp đã kết thúc. Bạn có thể xem lại nội dung trong danh sách phòng.");
+              setMessage(event.type === "room-deleted"
+                ? "Phòng họp đã bị xóa; nội dung phòng không còn khả dụng."
+                : "Phòng họp đã kết thúc. Bạn có thể xem lại nội dung trong danh sách phòng.");
               return;
             }
             if (event.type === "room-ready") {
@@ -712,9 +717,11 @@ function App() {
                 );
               }
               if (event.speakerId === user?.id) {
-                setMessage(event.code === "PROVIDER_NOT_CONFIGURED"
-                  ? "Chưa cấu hình dịch vụ cần thiết để gửi tin nhắn giọng nói."
-                  : "Không thể gửi tin nhắn nhận dạng giọng nói. Hãy thử nhắn lại bằng văn bản.");
+                setMessage(event.code === "NOISE_FILTER_UNAVAILABLE"
+                  ? "Không thể khởi tạo bộ lọc nhiễu. Nhận dạng âm thanh đã bị dừng để không xử lý âm thanh chưa lọc."
+                  : event.code === "PROVIDER_NOT_CONFIGURED"
+                    ? "Chưa cấu hình dịch vụ cần thiết để gửi tin nhắn giọng nói."
+                    : "Không thể gửi tin nhắn nhận dạng giọng nói. Hãy thử nhắn lại bằng văn bản.");
               }
               return;
             }
@@ -1057,6 +1064,7 @@ function App() {
         languagePreferencesSet: boolean;
         preferredLanguage: string | null;
         realtimeAvailable: boolean;
+        noiseFilterEnabled: boolean;
         members: Array<{ userId: string; role: string }>;
       }>(`/rooms/${roomId}`);
       if (!roomDetails.preferredLanguage && !roomDetails.languagePreferencesSet) {
@@ -1090,6 +1098,7 @@ function App() {
       setRoomSettingsOpen(false);
       setSttConsent(false);
       setSystemAudioConsent(false);
+      setNoiseFilterEnabled(roomDetails.noiseFilterEnabled);
       setMeetingSourceLanguage(roomDetails.sourceLanguage || "auto");
       setMeetingTargetLanguage(roomDetails.targetLanguage);
       setRealtimeAvailable(roomDetails.realtimeAvailable);
@@ -1375,14 +1384,18 @@ function App() {
     systemAudioConsent?: boolean;
     sourceLanguage?: string;
     targetLanguage?: string;
+    noiseFilterEnabled?: boolean;
   }): Promise<boolean> {
     const updatesLanguage = changes.sourceLanguage !== undefined || changes.targetLanguage !== undefined;
+    const updatesNoiseFilter = changes.noiseFilterEnabled !== undefined;
     if (!room || (updatesLanguage && languageSaving)) return false;
     if (updatesLanguage) setLanguageSaving(true);
+    if (updatesNoiseFilter) setNoiseFilterSaving(true);
     try {
       const updated = await request<{
         sttConsent: boolean;
         systemAudioConsent: boolean;
+        noiseFilterEnabled: boolean;
         sourceLanguage: string | null;
         targetLanguage: string;
         realtimeEnabled: boolean;
@@ -1392,6 +1405,7 @@ function App() {
       });
       setSttConsent(updated.sttConsent);
       setSystemAudioConsent(updated.systemAudioConsent);
+      setNoiseFilterEnabled(updated.noiseFilterEnabled);
       setMeetingSourceLanguage(updated.sourceLanguage || "auto");
       setMeetingTargetLanguage(updated.targetLanguage);
       setRoom((current) => current ? { ...current, realtimeEnabled: updated.realtimeEnabled } : current);
@@ -1405,13 +1419,18 @@ function App() {
           current.filter((item) => item.speakerId !== user.id || item.audioSource !== "system_audio")
         );
       }
-      setMessage(updatesLanguage ? "Đã lưu ngôn ngữ của bạn cho phòng." : "Đã cập nhật tùy chọn quyền riêng tư.");
+      setMessage(updatesLanguage
+        ? "Đã lưu ngôn ngữ của bạn cho phòng."
+        : updatesNoiseFilter
+          ? "Đã cập nhật bộ lọc nhiễu cho nhận dạng giọng nói."
+          : "Đã cập nhật tùy chọn quyền riêng tư.");
       return true;
     } catch (error) {
       setMessage(error instanceof Error ? error.message : "Không thể cập nhật tùy chọn phòng.");
       return false;
     } finally {
       if (updatesLanguage) setLanguageSaving(false);
+      if (updatesNoiseFilter) setNoiseFilterSaving(false);
     }
   }
 
@@ -1610,6 +1629,26 @@ function App() {
     }
   }
 
+  async function deleteRoom(id: string) {
+    if (!window.confirm("Xóa vĩnh viễn phòng cùng toàn bộ tin nhắn, thành viên và lời mời? Thao tác này không thể hoàn tác.")) return;
+    setDeletingRoomId(id);
+    try {
+      await request(`/rooms/${id}`, { method: "DELETE" });
+      setMeetingHistoryRooms((current) => current.filter((item) => item.id !== id));
+      if (roomHistoryRoom?.id === id) {
+        setRoomHistoryRoom(null);
+        setRoomHistoryMessages([]);
+        setPage("rooms");
+      }
+      if (room?.id === id) await leaveRoom(true);
+      setMessage("Đã xóa phòng và toàn bộ nội dung liên quan.");
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : "Không thể xóa phòng.");
+    } finally {
+      setDeletingRoomId(null);
+    }
+  }
+
   async function deleteAccount() {
     if (!accountPassword || !window.confirm("Xóa tài khoản và dữ liệu liên quan? Thao tác này không thể hoàn tác.")) return;
     try {
@@ -1636,7 +1675,13 @@ function App() {
     }
     if (room && !skipServerUpdate) {
       try {
-        await request(`/rooms/${room.id}/${isRoomHost ? "close" : "leave"}`, { method: "POST" });
+        const result = await request<{ deleted?: boolean }>(
+          `/rooms/${room.id}/${isRoomHost ? "close" : "leave"}`,
+          { method: "POST" }
+        );
+        if (result.deleted) {
+          setMeetingHistoryRooms((current) => current.filter((item) => item.id !== room.id));
+        }
       } catch (error) {
         leaveError = error instanceof Error ? error.message : leaveError || "Không thể cập nhật trạng thái rời phòng.";
       }
@@ -1654,6 +1699,7 @@ function App() {
     setCallConnected(false);
     setSttConsent(false);
     setSystemAudioConsent(false);
+    setNoiseFilterEnabled(false);
     setCameraEnabled(false);
     setWaitingRoomId("");
     setPendingMembers([]);
@@ -1855,9 +1901,16 @@ function App() {
                       <span className={`meeting-history-status${available && !historyRoom.locked ? " active" : ""}`}>{roomStatus}</span>
                     </div>
                     <p>{historyRoom.role === "host" ? "Host" : "Thành viên"} · Mã {historyRoom.code} · {new Date(historyRoom.createdAt).toLocaleString("vi-VN")}</p>
-                    <button className="button secondary" onClick={() => void openMeetingHistoryRoom(historyRoom)}>
-                      {available && !historyRoom.locked ? historyRoom.status === "left" ? "Vào lại phòng" : "Vào phòng" : "Xem nội dung"}
-                    </button>
+                    <div className="meeting-history-actions">
+                      <button className="button secondary" onClick={() => void openMeetingHistoryRoom(historyRoom)}>
+                        {available && !historyRoom.locked ? historyRoom.status === "left" ? "Vào lại phòng" : "Vào phòng" : "Xem nội dung"}
+                      </button>
+                      {historyRoom.role === "host" && <button
+                        className="button danger"
+                        disabled={deletingRoomId === historyRoom.id}
+                        onClick={() => void deleteRoom(historyRoom.id)}
+                      >{deletingRoomId === historyRoom.id ? "Đang xóa…" : "Xóa phòng"}</button>}
+                    </div>
                   </article>;
                 })}</div>}
           </section>
@@ -1865,7 +1918,14 @@ function App() {
         {page === "room-history" && roomHistoryRoom && <section className="content-card room-history-view">
           <div className="room-history-view-heading">
             <div><span className="section-kicker">LỊCH SỬ PHÒNG HỌP</span><h2>{roomHistoryRoom.name}</h2><p>Mã {roomHistoryRoom.code} · Tin nhắn giọng nói đã gửi được lưu như chat; âm thanh và bản nhận dạng đang nhập không được lưu.</p></div>
-            <button className="button secondary" onClick={() => setPage("rooms")}>Quay lại danh sách</button>
+            <div className="meeting-history-actions">
+              {roomHistoryRoom.role === "host" && <button
+                className="button danger"
+                disabled={deletingRoomId === roomHistoryRoom.id}
+                onClick={() => void deleteRoom(roomHistoryRoom.id)}
+              >{deletingRoomId === roomHistoryRoom.id ? "Đang xóa…" : "Xóa phòng"}</button>}
+              <button className="button secondary" onClick={() => setPage("rooms")}>Quay lại danh sách</button>
+            </div>
           </div>
           <div className="room-history-messages">
             {roomHistoryHasMore && <button className="button secondary" disabled={roomHistoryLoading} onClick={() => void loadOlderRoomHistory()}>{roomHistoryLoading ? "Đang tải…" : "Tải tin nhắn cũ hơn"}</button>}
@@ -2006,6 +2066,19 @@ function App() {
                 >{speechToggleSaving ? "Đang cập nhật…" : room.realtimeEnabled ? "Tắt nhận dạng cho phòng" : "Bật nhận dạng cho phòng"}</button>
                 {!realtimeAvailable && !room.realtimeEnabled && <span className="room-settings-empty">Chưa cấu hình Gemini API key.</span>}
               </section>}
+              <section className="room-realtime-setting">
+                <strong>Lọc nhiễu khi nhận dạng</strong>
+                <p>Giảm tạp âm cho âm thanh mic và âm thanh hệ thống trước khi gửi tới dịch vụ nhận dạng. Không thay đổi âm thanh cuộc gọi; giọng nói nền khác có thể không được loại bỏ hoàn toàn.</p>
+                <label className="room-noise-filter-toggle">
+                  <input
+                    type="checkbox"
+                    checked={noiseFilterEnabled}
+                    disabled={noiseFilterSaving}
+                    onChange={(event) => void updateRoomPreferences({ noiseFilterEnabled: event.target.checked })}
+                  />
+                  <span>{noiseFilterSaving ? "Đang cập nhật…" : noiseFilterEnabled ? "Đang bật" : "Đang tắt"}</span>
+                </label>
+              </section>
               {isRoomHost && <div className="room-admin">
                 <section>
                   <strong>Yêu cầu đang chờ ({pendingMembers.length})</strong>
@@ -2024,6 +2097,12 @@ function App() {
                   </div>)}
                 </section>
               </div>}
+              {isRoomHost && <button
+                type="button"
+                className="button danger"
+                disabled={deletingRoomId === room.id}
+                onClick={() => void deleteRoom(room.id)}
+              >{deletingRoomId === room.id ? "Đang xóa…" : "Xóa vĩnh viễn phòng"}</button>}
               <div className="privacy-warning">Media cuộc gọi đi qua hạ tầng LiveKit; cuộc gọi không có mã hóa đầu cuối (E2EE). Khi đồng ý, âm thanh được gửi tới Gemini để nhận dạng. Âm thanh và bản nháp chưa gửi không được lưu; tin nhắn đã gửi được lưu trong lịch sử phòng và dịch theo tùy chọn ngôn ngữ của từng thành viên.</div>
             </div>
             </aside>
