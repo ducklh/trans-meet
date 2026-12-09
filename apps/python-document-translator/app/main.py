@@ -132,6 +132,52 @@ def translate_xlsx(source: bytes, source_language: Optional[str], target_languag
     return output.getvalue()
 
 
+def normalize_extracted_text(text: str) -> str:
+    text = " ".join(text.replace("\x00", " ").split())
+    if not text:
+        return ""
+    alphanumeric = sum(character.isalnum() for character in text)
+    replacement_characters = text.count("\ufffd")
+    punctuation = sum(character.isspace() or character in ".,;:!?_-()/\\[]{}" for character in text)
+    if alphanumeric == 0:
+        return ""
+    if replacement_characters > max(1, len(text) // 20):
+        return ""
+    if len(text) > 20 and alphanumeric / max(1, len(text) - punctuation) < 0.25:
+        return ""
+    if text.count("·") >= 2:
+        return ""
+    return text
+
+
+def ocr_page_text(page, source_language: Optional[str]) -> list[str]:
+    pixmap = page.get_pixmap(matrix=fitz.Matrix(3, 3), alpha=False)
+    image = Image.frombytes("RGB", (pixmap.width, pixmap.height), pixmap.samples)
+    language_codes = {
+        "vi": "vie",
+        "ja": "jpn",
+        "ko": "kor",
+        "zh": "chi_sim",
+        "fr": "fra",
+        "de": "deu",
+        "es": "spa",
+        "en": "eng",
+    }
+    ocr_language = language_codes.get(source_language or "", "")
+    if not ocr_language or source_language == "auto":
+        ocr_language = "eng+vie+jpn+kor+chi_sim+fra+deu+spa"
+    ocr_text = pytesseract.image_to_string(
+        image,
+        lang=ocr_language,
+        config="--psm 6",
+    ).strip()
+    return [
+        normalized
+        for line in ocr_text.split("\n")
+        if (normalized := normalize_extracted_text(line))
+    ]
+
+
 def translate_pdf(source: bytes, source_language: Optional[str], target_language: str) -> bytes:
     document = fitz.open(stream=source, filetype="pdf")
     if document.page_count > 200:
@@ -151,6 +197,7 @@ def translate_pdf(source: bytes, source_language: Optional[str], target_language
             if not spans:
                 continue
             original = " ".join(span["text"].strip() for span in spans).strip()
+            original = normalize_extracted_text(original)
             if not original:
                 continue
             if len(original) > 8000:
@@ -164,6 +211,7 @@ def translate_pdf(source: bytes, source_language: Optional[str], target_language
             if plain_text:
                 for paragraph in plain_text.split("\n\n"):
                     original = paragraph.strip()
+                    original = normalize_extracted_text(original)
                     if not original:
                         continue
                     if len(original) > 8000:
@@ -177,6 +225,7 @@ def translate_pdf(source: bytes, source_language: Optional[str], target_language
             for block in page.get_text("blocks", sort=True):
                 if len(block) >= 5:
                     text = block[4].strip() if isinstance(block[4], str) else ""
+                    text = normalize_extracted_text(text)
                     if text:
                         block_text.append(text)
             for original in block_text:
@@ -187,30 +236,12 @@ def translate_pdf(source: bytes, source_language: Optional[str], target_language
                 page_text.append(translated)
 
         if not page_text:
-            pixmap = page.get_pixmap(matrix=fitz.Matrix(3, 3), alpha=False)
-            image = Image.frombytes("RGB", (pixmap.width, pixmap.height), pixmap.samples)
-            language_codes = {
-                "vi": "vie",
-                "ja": "jpn",
-                "ko": "kor",
-                "zh": "chi_sim",
-                "fr": "fra",
-                "de": "deu",
-                "es": "spa",
-                "en": "eng",
-            }
-            ocr_language = language_codes.get(source_language or "", "eng")
-            ocr_text = pytesseract.image_to_string(image, lang=ocr_language, config="--psm 6").strip()
-            if ocr_text:
-                for original in ocr_text.split("\n"):
-                    original = " ".join(original.split()).strip()
-                    if not original:
-                        continue
-                    if len(original) > 8000:
-                        raise HTTPException(status_code=413, detail="DOCUMENT_TRANSLATION_LIMIT")
-                    translated = translate_text(original, source_language, target_language)
-                    found_text = True
-                    page_text.append(translated)
+            for original in ocr_page_text(page, source_language):
+                if len(original) > 8000:
+                    raise HTTPException(status_code=413, detail="DOCUMENT_TRANSLATION_LIMIT")
+                translated = translate_text(original, source_language, target_language)
+                found_text = True
+                page_text.append(translated)
 
         if page_text:
             if len(output_document.paragraphs) > 0:
