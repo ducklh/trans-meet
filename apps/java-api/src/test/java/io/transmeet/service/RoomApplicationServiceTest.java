@@ -7,6 +7,8 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 import io.transmeet.config.TransMeetProperties;
 import io.transmeet.dto.ApiDtos.RealtimeRequest;
+import io.transmeet.dto.ApiDtos.CreateRoomRequest;
+import io.transmeet.dto.ApiDtos.JoinRoomRequest;
 import io.transmeet.dto.ApiDtos.RoomPreferencesRequest;
 import io.transmeet.entity.RoomEntity;
 import io.transmeet.entity.RoomMemberEntity;
@@ -24,9 +26,135 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 import org.springframework.data.redis.core.StringRedisTemplate;
 
 class RoomApplicationServiceTest {
+    @Test
+    void createsRoomWithHostSelectedLanguageDirection() {
+        AuthService auth = mock(AuthService.class);
+        UserRepository users = mock(UserRepository.class);
+        RoomRepository rooms = mock(RoomRepository.class);
+        RoomMemberRepository members = mock(RoomMemberRepository.class);
+        RoomInviteRepository invites = mock(RoomInviteRepository.class);
+        RoomChatMessageRepository messages = mock(RoomChatMessageRepository.class);
+        RoomChatTranslationRepository chatTranslations = mock(RoomChatTranslationRepository.class);
+        AuditService audit = mock(AuditService.class);
+        RoomOperations operations = mock(RoomOperations.class);
+        LiveKitService liveKit = mock(LiveKitService.class);
+        TranslationService translator = mock(TranslationService.class);
+        TransMeetProperties properties = mock(TransMeetProperties.class);
+        StringRedisTemplate redis = mock(StringRedisTemplate.class);
+        HttpServletRequest request = mock(HttpServletRequest.class);
+        UserEntity host = new UserEntity();
+        host.id = "host-1";
+        when(auth.requireVerifiedUser(request)).thenReturn(host);
+        when(rooms.save(org.mockito.ArgumentMatchers.any(RoomEntity.class)))
+                .thenAnswer(invocation -> invocation.getArgument(0));
+
+        RoomApplicationService service = new RoomApplicationService(
+                auth, users, rooms, members, invites, messages, chatTranslations, audit,
+                operations, liveKit, translator, properties, redis);
+
+        service.create(request, new CreateRoomRequest("Pair room", null, true, "vi", "ja"));
+
+        ArgumentCaptor<RoomEntity> roomCaptor = ArgumentCaptor.forClass(RoomEntity.class);
+        verify(rooms).save(roomCaptor.capture());
+        assertEquals("vi", roomCaptor.getValue().sourceLanguage);
+        assertEquals("ja", roomCaptor.getValue().targetLanguage);
+        ArgumentCaptor<RoomMemberEntity> memberCaptor = ArgumentCaptor.forClass(RoomMemberEntity.class);
+        verify(members).save(memberCaptor.capture());
+        assertEquals("vi", memberCaptor.getValue().sourceLanguage);
+        assertEquals("ja", memberCaptor.getValue().targetLanguage);
+    }
+
+    @Test
+    void newRoomMembersStartInTheReverseLanguageDirection() {
+        AuthService auth = mock(AuthService.class);
+        UserRepository users = mock(UserRepository.class);
+        RoomRepository rooms = mock(RoomRepository.class);
+        RoomMemberRepository members = mock(RoomMemberRepository.class);
+        RoomInviteRepository invites = mock(RoomInviteRepository.class);
+        RoomChatMessageRepository messages = mock(RoomChatMessageRepository.class);
+        RoomChatTranslationRepository chatTranslations = mock(RoomChatTranslationRepository.class);
+        AuditService audit = mock(AuditService.class);
+        RoomOperations operations = mock(RoomOperations.class);
+        LiveKitService liveKit = mock(LiveKitService.class);
+        TranslationService translator = mock(TranslationService.class);
+        TransMeetProperties properties = mock(TransMeetProperties.class);
+        StringRedisTemplate redis = mock(StringRedisTemplate.class);
+        HttpServletRequest request = mock(HttpServletRequest.class);
+        UserEntity user = new UserEntity();
+        user.id = "member-1";
+        user.preferredLanguage = "fr";
+        when(auth.requireVerifiedUser(request)).thenReturn(user);
+        RoomEntity room = new RoomEntity();
+        room.id = "room-1";
+        room.code = "room-code";
+        room.sourceLanguage = "vi";
+        room.targetLanguage = "ja";
+        room.lobbyEnabled = false;
+        room.expiresAt = LocalDateTime.now().plusMinutes(5);
+        when(rooms.findByCode(room.code)).thenReturn(Optional.of(room));
+        when(rooms.findByIdForUpdate(room.id)).thenReturn(Optional.of(room));
+        when(members.findByRoomIdAndUserId(room.id, user.id)).thenReturn(Optional.empty());
+
+        RoomApplicationService service = new RoomApplicationService(
+                auth, users, rooms, members, invites, messages, chatTranslations, audit,
+                operations, liveKit, translator, properties, redis);
+
+        service.join(request, new JoinRoomRequest(room.code, null, null));
+
+        ArgumentCaptor<RoomMemberEntity> memberCaptor = ArgumentCaptor.forClass(RoomMemberEntity.class);
+        verify(members).save(memberCaptor.capture());
+        assertEquals("ja", memberCaptor.getValue().sourceLanguage);
+        assertEquals("vi", memberCaptor.getValue().targetLanguage);
+        assertEquals(true, memberCaptor.getValue().languagePreferencesSet);
+    }
+
+    @Test
+    void rejectsLanguagePreferencesOutsideTheHostSelectedPair() {
+        AuthService auth = mock(AuthService.class);
+        UserRepository users = mock(UserRepository.class);
+        RoomRepository rooms = mock(RoomRepository.class);
+        RoomMemberRepository members = mock(RoomMemberRepository.class);
+        RoomInviteRepository invites = mock(RoomInviteRepository.class);
+        RoomChatMessageRepository messages = mock(RoomChatMessageRepository.class);
+        RoomChatTranslationRepository chatTranslations = mock(RoomChatTranslationRepository.class);
+        AuditService audit = mock(AuditService.class);
+        RoomOperations operations = mock(RoomOperations.class);
+        LiveKitService liveKit = mock(LiveKitService.class);
+        TranslationService translator = mock(TranslationService.class);
+        TransMeetProperties properties = mock(TransMeetProperties.class);
+        StringRedisTemplate redis = mock(StringRedisTemplate.class);
+        HttpServletRequest request = mock(HttpServletRequest.class);
+        UserEntity user = new UserEntity();
+        user.id = "member-1";
+        when(auth.requireUser(request)).thenReturn(user);
+        RoomEntity room = new RoomEntity();
+        room.id = "room-1";
+        room.sourceLanguage = "vi";
+        room.targetLanguage = "ja";
+        room.expiresAt = LocalDateTime.now().plusMinutes(5);
+        when(rooms.findByIdForUpdate(room.id)).thenReturn(Optional.of(room));
+        RoomMemberEntity member = new RoomMemberEntity();
+        member.id = "member-room-1";
+        member.userId = user.id;
+        member.roomId = room.id;
+        member.sourceLanguage = "ja";
+        member.targetLanguage = "vi";
+        when(members.findByRoomIdAndUserIdAndStatusAndLeftAtIsNull(room.id, user.id, "approved"))
+                .thenReturn(List.of(member));
+
+        RoomApplicationService service = new RoomApplicationService(
+                auth, users, rooms, members, invites, messages, chatTranslations, audit,
+                operations, liveKit, translator, properties, redis);
+
+        assertThrows(ApiException.class, () -> service.preferences(request, room.id,
+                new RoomPreferencesRequest(null, null, null, "fr", null, null)));
+        verify(members, org.mockito.Mockito.never()).save(member);
+    }
+
     @Test
     void systemAudioConsentAutomaticallyEnablesRealtime() {
         AuthService auth = mock(AuthService.class);

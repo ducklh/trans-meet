@@ -15,6 +15,8 @@ public class RoomEntity {
     @Column(nullable = false) public String code;
     @Column(nullable = false) public String hostId;
     @Column(nullable = false) public String name;
+    @Column(nullable = false) public String sourceLanguage;
+    @Column(nullable = false) public String targetLanguage;
     public String passwordHash;
     @Column(nullable = false) public boolean lobbyEnabled;
     @Column(nullable = false) public boolean locked;

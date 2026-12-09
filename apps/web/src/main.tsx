@@ -59,7 +59,14 @@ function formatChatTextForDisplay(text: string): string {
 }
 
 type User = { id: string; email: string; emailVerified: boolean; preferredLanguage?: string | null };
-type RoomInfo = { id: string; code: string; name: string; realtimeEnabled?: boolean };
+type RoomInfo = {
+  id: string;
+  code: string;
+  name: string;
+  roomSourceLanguage?: string;
+  roomTargetLanguage?: string;
+  realtimeEnabled?: boolean;
+};
 type MeetingHistoryRoom = {
   id: string;
   code: string;
@@ -67,6 +74,8 @@ type MeetingHistoryRoom = {
   role: string;
   status: string;
   locked: boolean;
+  roomSourceLanguage: string;
+  roomTargetLanguage: string;
   closedAt: string | null;
   expiresAt: string;
   createdAt: string;
@@ -368,6 +377,8 @@ function App() {
   const [translated, setTranslated] = useState("");
   const [saveHistory, setSaveHistory] = useState(false);
   const [roomName, setRoomName] = useState("Cuộc họp");
+  const [roomCreateSourceLanguage, setRoomCreateSourceLanguage] = useState("vi");
+  const [roomCreateTargetLanguage, setRoomCreateTargetLanguage] = useState("ja");
   const [roomCreatePassword, setRoomCreatePassword] = useState("");
   const [roomCode, setRoomCode] = useState("");
   const [roomInviteToken, setRoomInviteToken] = useState(() => new URLSearchParams(window.location.hash.slice(1)).get("invite") || "");
@@ -1013,7 +1024,13 @@ function App() {
     try {
       const created = await request<RoomInfo>("/rooms", {
         method: "POST",
-        body: JSON.stringify({ name: roomName, password: roomCreatePassword || undefined, lobbyEnabled: true })
+        body: JSON.stringify({
+          name: roomName,
+          password: roomCreatePassword || undefined,
+          lobbyEnabled: true,
+          sourceLanguage: roomCreateSourceLanguage,
+          targetLanguage: roomCreateTargetLanguage
+        })
       });
       setRoomCode(created.code);
       setMessage(`Đã tạo phòng. Mã tham gia: ${created.code}`);
@@ -1056,6 +1073,8 @@ function App() {
         id: string;
         code: string;
         name: string;
+        roomSourceLanguage: string;
+        roomTargetLanguage: string;
         role: string;
         locked: boolean;
         realtimeEnabled: boolean;
@@ -1087,6 +1106,8 @@ function App() {
         id: roomDetails.id,
         code: roomDetails.code,
         name: roomDetails.name,
+        roomSourceLanguage: roomDetails.roomSourceLanguage,
+        roomTargetLanguage: roomDetails.roomTargetLanguage,
         realtimeEnabled: roomDetails.realtimeEnabled
       });
       setRoomNameDraft(roomDetails.name);
@@ -1445,6 +1466,14 @@ function App() {
     });
   }
 
+  async function selectMeetingLanguage(language: string, isSource: boolean) {
+    const otherLanguage = meetingLanguagePair.find((code) => code !== language);
+    if (!otherLanguage) return;
+    await updateRoomPreferences(isSource
+      ? { sourceLanguage: language, targetLanguage: otherLanguage }
+      : { sourceLanguage: otherLanguage, targetLanguage: language });
+  }
+
   async function toggleSpeechRecognition() {
     if (!room || !callConnected || !microphoneEnabled || speechToggleSaving) return;
     const roomId = room.id;
@@ -1792,6 +1821,11 @@ function App() {
     }
   }} busy={busy} message={message} />;
 
+  const meetingLanguagePair = room
+    ? [room.roomSourceLanguage, room.roomTargetLanguage].filter((language): language is string => Boolean(language))
+    : [];
+  const creationLanguages = targetLanguages.filter((language) => language.code !== roomCreateTargetLanguage);
+
   return (
     <div className={page === "meeting" ? "app-shell meeting-shell" : "app-shell"}>
       <aside className="sidebar">
@@ -1865,8 +1899,14 @@ function App() {
               <span className="section-kicker">TẠO PHÒNG</span>
               <h3>Khởi tạo cuộc họp</h3>
               <label className="field">Tên phòng<input value={roomName} onChange={(event) => setRoomName(event.target.value)} /></label>
+              <label className="field">Ngôn ngữ của người tạo<select value={roomCreateSourceLanguage} onChange={(event) => setRoomCreateSourceLanguage(event.target.value)}>
+                {creationLanguages.map((language) => <option key={language.code} value={language.code}>{language.name}</option>)}
+              </select></label>
+              <label className="field">Ngôn ngữ của thành viên<select value={roomCreateTargetLanguage} onChange={(event) => setRoomCreateTargetLanguage(event.target.value)}>
+                {targetLanguages.filter((language) => language.code !== roomCreateSourceLanguage).map((language) => <option key={language.code} value={language.code}>{language.name}</option>)}
+              </select></label>
               <label className="field">Mật khẩu phòng tùy chọn<input type="password" minLength={10} maxLength={128} value={roomCreatePassword} onChange={(event) => setRoomCreatePassword(event.target.value)} placeholder="Ít nhất 10 ký tự" /></label>
-              <button className="button primary full" disabled={roomCreating} onClick={() => void createRoom()}>{roomCreating ? "Đang tạo phòng…" : "Tạo phòng mới"} <span>→</span></button>
+              <button className="button primary full" disabled={roomCreating || targetLanguages.length < 2 || roomCreateSourceLanguage === roomCreateTargetLanguage} onClick={() => void createRoom()}>{roomCreating ? "Đang tạo phòng…" : "Tạo phòng mới"} <span>→</span></button>
             </section>
             <section className="room-action-card">
               <span className="section-kicker">THAM GIA PHÒNG</span>
@@ -1900,7 +1940,7 @@ function App() {
                       <strong>{historyRoom.name}</strong>
                       <span className={`meeting-history-status${available && !historyRoom.locked ? " active" : ""}`}>{roomStatus}</span>
                     </div>
-                    <p>{historyRoom.role === "host" ? "Host" : "Thành viên"} · Mã {historyRoom.code} · {new Date(historyRoom.createdAt).toLocaleString("vi-VN")}</p>
+                    <p>{historyRoom.role === "host" ? "Host" : "Thành viên"} · {historyRoom.roomSourceLanguage} ⇄ {historyRoom.roomTargetLanguage} · Mã {historyRoom.code} · {new Date(historyRoom.createdAt).toLocaleString("vi-VN")}</p>
                     <div className="meeting-history-actions">
                       <button className="button secondary" onClick={() => void openMeetingHistoryRoom(historyRoom)}>
                         {available && !historyRoom.locked ? historyRoom.status === "left" ? "Vào lại phòng" : "Vào phòng" : "Xem nội dung"}
@@ -1956,9 +1996,9 @@ function App() {
                   <select
                     value={meetingSourceLanguage}
                     disabled={languageSaving}
-                    onChange={(event) => void updateRoomPreferences({ sourceLanguage: event.target.value })}
+                    onChange={(event) => void selectMeetingLanguage(event.target.value, true)}
                   >
-                    {sourceLanguages.map((language) => <option key={language.code} value={language.code}>{language.name}</option>)}
+                    {meetingLanguagePair.map((code) => <option key={code} value={code}>{targetLanguages.find((language) => language.code === code)?.name || code}</option>)}
                   </select>
                 </label>
                 <button
@@ -1974,9 +2014,9 @@ function App() {
                   <select
                     value={meetingTargetLanguage}
                     disabled={languageSaving}
-                    onChange={(event) => void updateRoomPreferences({ targetLanguage: event.target.value })}
+                    onChange={(event) => void selectMeetingLanguage(event.target.value, false)}
                   >
-                    {targetLanguages.map((language) => <option key={language.code} value={language.code}>{language.name}</option>)}
+                    {meetingLanguagePair.map((code) => <option key={code} value={code}>{targetLanguages.find((language) => language.code === code)?.name || code}</option>)}
                   </select>
                 </label>
               </div>

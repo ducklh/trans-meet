@@ -96,11 +96,20 @@ public class RoomApplicationService {
         if (password != null && (password.length() < 10 || password.length() > 128)) {
             throw invalid(ROOM_PASSWORD_REQUIRED);
         }
+        String sourceLanguage = body == null ? null : body.sourceLanguage();
+        String targetLanguage = body == null ? null : body.targetLanguage();
+        if (sourceLanguage == null || targetLanguage == null
+                || !LANGUAGE_CODES.contains(sourceLanguage) || !LANGUAGE_CODES.contains(targetLanguage)
+                || sourceLanguage.equals(targetLanguage)) {
+            throw invalid("Choose two different supported room languages.");
+        }
         RoomEntity room = new RoomEntity();
         room.id = UUID.randomUUID().toString();
         room.code = Base64.getUrlEncoder().withoutPadding().encodeToString(randomBytes(8));
         room.hostId = user.id;
         room.name = name;
+        room.sourceLanguage = sourceLanguage;
+        room.targetLanguage = targetLanguage;
         room.passwordHash = password == null || password.isEmpty() ? null : auth.encodePassword(password);
         room.lobbyEnabled = body == null || body.lobbyEnabled() == null || body.lobbyEnabled();
         room.locked = false;
@@ -118,9 +127,9 @@ public class RoomApplicationService {
         host.sttConsent = false;
         host.systemAudioConsent = false;
         host.receiveCaptions = false;
-        host.sourceLanguage = user.preferredLanguage;
-        host.targetLanguage = user.preferredLanguage == null ? "en" : defaultTarget(user.preferredLanguage);
-        host.languagePreferencesSet = user.preferredLanguage != null;
+        host.sourceLanguage = room.sourceLanguage;
+        host.targetLanguage = room.targetLanguage;
+        host.languagePreferencesSet = true;
         host.livekitIdentity = user.id + ":" + UUID.randomUUID();
         host.joinedAt = room.createdAt;
         members.save(host);
@@ -152,6 +161,8 @@ public class RoomApplicationService {
             item.put("id", room.id);
             item.put("code", room.code);
             item.put("name", room.name);
+            item.put("roomSourceLanguage", room.sourceLanguage);
+            item.put("roomTargetLanguage", room.targetLanguage);
             item.put("role", member == null ? "host" : member.role);
             item.put("status", member == null ? "left" : member.status);
             item.put("locked", room.locked);
@@ -209,9 +220,9 @@ public class RoomApplicationService {
             member.roomId = room.id;
             member.userId = user.id;
             member.role = "participant";
-            member.sourceLanguage = user.preferredLanguage;
-            member.targetLanguage = user.preferredLanguage == null ? "en" : defaultTarget(user.preferredLanguage);
-            member.languagePreferencesSet = user.preferredLanguage != null;
+            member.sourceLanguage = room.targetLanguage;
+            member.targetLanguage = room.sourceLanguage;
+            member.languagePreferencesSet = true;
             member.livekitIdentity = user.id + ":" + UUID.randomUUID();
         } else if (member.leftAt != null) {
             member.livekitIdentity = user.id + ":" + UUID.randomUUID();
@@ -468,6 +479,13 @@ public class RoomApplicationService {
         }
         RoomMemberEntity member = activeMember(id, user.id);
         RoomEntity room = activeRoomForUpdate(id);
+        String sourceLanguage = body.sourceLanguage() == null ? member.sourceLanguage : body.sourceLanguage();
+        String targetLanguage = body.targetLanguage() == null ? member.targetLanguage : body.targetLanguage();
+        if ((body.sourceLanguage() != null || body.targetLanguage() != null)
+                && (!isRoomLanguage(room, sourceLanguage) || !isRoomLanguage(room, targetLanguage)
+                        || sourceLanguage.equals(targetLanguage))) {
+            throw invalid("Room language choices must use the two languages selected by the host.");
+        }
         if (body.sttConsent() != null) member.sttConsent = body.sttConsent();
         if (body.systemAudioConsent() != null) member.systemAudioConsent = body.systemAudioConsent();
         if (body.receiveCaptions() != null) member.receiveCaptions = body.receiveCaptions();
@@ -706,9 +724,9 @@ public class RoomApplicationService {
         UserEntity user = auth.requireUser(request);
         RoomEntity room = activeRoom(id);
         RoomMemberEntity member = activeMember(id, user.id);
-        if (!member.languagePreferencesSet && user.preferredLanguage != null) {
-            member.sourceLanguage = user.preferredLanguage;
-            member.targetLanguage = defaultTarget(user.preferredLanguage);
+        if (!member.languagePreferencesSet) {
+            member.sourceLanguage = member.role.equals("host") ? room.sourceLanguage : room.targetLanguage;
+            member.targetLanguage = member.role.equals("host") ? room.targetLanguage : room.sourceLanguage;
             member.languagePreferencesSet = true;
             members.save(member);
         }
@@ -724,6 +742,8 @@ public class RoomApplicationService {
         response.put("id", room.id);
         response.put("code", room.code);
         response.put("name", room.name);
+        response.put("roomSourceLanguage", room.sourceLanguage);
+        response.put("roomTargetLanguage", room.targetLanguage);
         response.put("locked", room.locked);
         response.put("realtimeEnabled", room.realtimeEnabled);
         response.put("realtimeAvailable", properties.translation().geminiApiKey() != null
@@ -739,6 +759,10 @@ public class RoomApplicationService {
         response.put("preferredLanguage", user.preferredLanguage);
         response.put("members", activeMembers);
         return response;
+    }
+
+    private static boolean isRoomLanguage(RoomEntity room, String language) {
+        return language != null && (language.equals(room.sourceLanguage) || language.equals(room.targetLanguage));
     }
 
     private RoomMemberEntity activeMember(String roomId, String userId) {
@@ -788,10 +812,6 @@ public class RoomApplicationService {
         event.put("createdAt", iso(createdAt));
         if (utteranceId != null) event.put("utteranceId", utteranceId);
         return event;
-    }
-
-    private static String defaultTarget(String sourceLanguage) {
-        return sourceLanguage.equals("vi") ? "ja" : "vi";
     }
 
     private static String iso(LocalDateTime value) {

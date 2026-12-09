@@ -17,7 +17,8 @@ public final class ApiDtos {
 
     public static record PreferenceRequest(String preferredLanguage) {}
 
-    public static record CreateRoomRequest(String name, String password, Boolean lobbyEnabled) {}
+    public static record CreateRoomRequest(
+            String name, String password, Boolean lobbyEnabled, String sourceLanguage, String targetLanguage) {}
 
     public static record JoinRoomRequest(String code, String password, String inviteToken) {}
 

@@ -29,6 +29,7 @@ For documentation-only changes, update the map only if its guidance or system fa
 3. The agent publishes transcript/translation events through Redis. Finalized spoken text is submitted to the internal Java API and then follows the room chat persistence/translation flow. Audio itself is not the chat record; check current consent, retention, and UI claims before changing this path.
 4. The web meeting UI, room state, and styling are concentrated in `apps/web/src/main.tsx` and `style.css`; avoid broad edits to this large file when a focused component/helper change is enough.
 5. A host can permanently delete a room; ending a room also deletes it when it has no saved chat messages. Room-row locking coordinates chat writes and membership changes with cleanup.
+6. Room hosts select a language pair at creation. Hosts start in the selected direction, new members start in the reverse direction, and the room API only accepts those two languages.
 
 ### Documents and translations
 
@@ -50,6 +51,7 @@ For documentation-only changes, update the map only if its guidance or system fa
 
 ## Change log
 
+- 2026-12-09: Added host-selected room language pairs, reverse defaults for members, and API enforcement.
 - 2026-12-09: Pruned development dependencies from the agent runtime image.
 - 2026-12-09: Increased npm download concurrency for the agent image build.
 - 2026-12-09: Configured Compose to limit concurrent engine operations for sequential service builds.
