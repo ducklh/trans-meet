@@ -329,6 +329,12 @@ body:has(.meeting-shell){height:100dvh;min-height:0;overflow:hidden}
 .room-rename-form{display:grid;gap:10px;padding:12px 0 16px;border-bottom:1px solid #ffffff0f}
 .room-rename-form .field input{width:100%}
 @media(max-width:620px){.room-actions-grid{grid-template-columns:1fr}.room-action-card{padding:16px}}
+
+.notice{display:flex;align-items:flex-start;justify-content:space-between;gap:12px}
+.notice>span{flex:1}
+.notice>button{width:24px;height:24px;flex:none;border:0;border-radius:6px;background:#ffffff10;color:#cbd3df;line-height:1}
+.notice>button:hover{background:#ffffff18;color:#fff}
+.lobby-request-popup>header>.toolbar-icon-button{width:28px;height:28px;border:0;background:transparent;color:#aab4c3}
 @media(max-width:620px){.meeting-history-list{grid-template-columns:1fr}.meeting-history>header,.room-history-view-heading{align-items:flex-start;flex-direction:column}.room-history-view-heading .button{width:100%}}
 .language-preference-backdrop{position:fixed;inset:0;z-index:200;display:grid;place-items:center;padding:20px;background:#05070bd9;backdrop-filter:blur(5px)}
 .language-preference-dialog{display:grid;gap:16px;width:min(100%,440px);padding:24px;border:1px solid #343d51;border-radius:16px;background:linear-gradient(145deg,#151d2a,#101620);box-shadow:0 24px 90px #000b}

@@ -416,6 +416,7 @@ function App() {
   const [waitingRoomId, setWaitingRoomId] = useState("");
   const [pendingMembers, setPendingMembers] = useState<Array<{ userId: string; joinedAt: string }>>([]);
   const [lobbyDecisionUserId, setLobbyDecisionUserId] = useState<string | null>(null);
+  const [dismissedLobbyMemberIds, setDismissedLobbyMemberIds] = useState<string[]>([]);
   const [roomMembers, setRoomMembers] = useState<Array<{ userId: string; role: string }>>([]);
   const [inviteLink, setInviteLink] = useState("");
   const [targetFileLanguage, setTargetFileLanguage] = useState("vi");
@@ -441,6 +442,40 @@ function App() {
   const roomCreationInFlightRef = useRef(false);
   const sessionRestoreStartedRef = useRef(false);
   const chatReconnectTimerRef = useRef<number | undefined>(undefined);
+  const noticeTimerRef = useRef<number | undefined>(undefined);
+  const lobbyPopupTimerRef = useRef<number | undefined>(undefined);
+
+  useEffect(() => {
+    if (!message) {
+      if (noticeTimerRef.current !== undefined) window.clearTimeout(noticeTimerRef.current);
+      noticeTimerRef.current = undefined;
+      return;
+    }
+    if (noticeTimerRef.current !== undefined) window.clearTimeout(noticeTimerRef.current);
+    noticeTimerRef.current = window.setTimeout(() => setMessage(""), 5000);
+    return () => {
+      if (noticeTimerRef.current !== undefined) window.clearTimeout(noticeTimerRef.current);
+      noticeTimerRef.current = undefined;
+    };
+  }, [message]);
+
+  useEffect(() => {
+    if (!isRoomHost || roomSettingsOpen) return;
+    const visibleMembers = pendingMembers.filter((member) =>
+      !dismissedLobbyMemberIds.includes(member.userId)
+    );
+    if (visibleMembers.length === 0) return;
+    if (lobbyPopupTimerRef.current !== undefined) window.clearTimeout(lobbyPopupTimerRef.current);
+    lobbyPopupTimerRef.current = window.setTimeout(() => {
+      setDismissedLobbyMemberIds((current) => [
+        ...new Set([...current, ...visibleMembers.map((member) => member.userId)])
+      ]);
+    }, 12000);
+    return () => {
+      if (lobbyPopupTimerRef.current !== undefined) window.clearTimeout(lobbyPopupTimerRef.current);
+      lobbyPopupTimerRef.current = undefined;
+    };
+  }, [isRoomHost, pendingMembers, roomSettingsOpen, dismissedLobbyMemberIds]);
 
   useEffect(() => {
     const mediaQuery = window.matchMedia("(max-width: 620px)");
@@ -1618,6 +1653,7 @@ function App() {
     setCameraEnabled(false);
     setWaitingRoomId("");
     setPendingMembers([]);
+    setDismissedLobbyMemberIds([]);
     setRoomMembers([]);
     setInviteLink("");
     setPage("rooms");
@@ -1759,7 +1795,10 @@ function App() {
       </div>}
       <main className={page === "meeting" ? "main meeting-main" : "main"}>
         <header className="topbar"><div><span className="eyebrow">TRANS MEET / WORKSPACE</span><h1>{page === "translate" ? "Dịch tin nhắn" : page === "documents" ? "Dịch tài liệu" : page === "history" ? "Lịch sử dịch" : page === "settings" ? "Tài khoản & bảo mật" : page === "meeting" ? "Phòng họp" : page === "room-history" ? "Nội dung cuộc họp" : "Cuộc họp"}</h1></div><div className="secure-pill"><span /> Phiên được bảo vệ</div></header>
-        {message && <div className="notice" role="status">{message}</div>}
+        {message && <div className="notice" role="status">
+          <span>{message}</span>
+          <button type="button" aria-label="Đóng thông báo" onClick={() => setMessage("")}>×</button>
+        </div>}
         {page === "translate" && <section className="content-card">
           <div className="card-intro"><div><span className="section-kicker">DỊCH VĂN BẢN</span><h2>Viết tự nhiên. Hiểu mọi ngôn ngữ.</h2><p>Nội dung chỉ được gửi tới {translationProvider === "google-cloud-translation" ? "Google Cloud Translation" : translationProvider === "mock" ? "mock provider" : "Gemini"} khi bạn yêu cầu dịch.</p></div><span className="sparkle">✳</span></div>
           <div className="language-row"><label>Ngôn ngữ nguồn<select value={sourceLanguage} onChange={(event) => setSourceLanguage(event.target.value)}>{sourceLanguages.map((language) => <option key={language.code} value={language.code}>{language.name}</option>)}</select></label><span className="swap">→</span><label>Ngôn ngữ đích<select value={targetLanguage} onChange={(event) => setTargetLanguage(event.target.value)}>{targetLanguages.map((language) => <option key={language.code} value={language.code}>{language.name}</option>)}</select></label></div>
@@ -1914,13 +1953,23 @@ function App() {
               {(!roomToken || !showLiveKit) && <button className="button danger toolbar-end-button" onClick={() => void leaveRoom()}>{isRoomHost ? "Kết thúc" : "Rời phòng"}</button>}
             </div>
           </div>
-          {isRoomHost && pendingMembers.length > 0 && !roomSettingsOpen && <aside className="lobby-request-popup" role="region" aria-label="Yêu cầu tham gia phòng" aria-live="polite">
+          {isRoomHost && pendingMembers.some((member) => !dismissedLobbyMemberIds.includes(member.userId)) && !roomSettingsOpen &&
+          <aside className="lobby-request-popup" role="region" aria-label="Yêu cầu tham gia phòng" aria-live="polite">
             <header>
-              <div><strong>Có người xin vào phòng</strong><small>{pendingMembers.length} yêu cầu đang chờ bạn xác nhận</small></div>
-              <span aria-hidden="true">●</span>
+              <div><strong>Có người xin vào phòng</strong><small>{pendingMembers.filter((member) => !dismissedLobbyMemberIds.includes(member.userId)).length} yêu cầu đang chờ bạn xác nhận</small></div>
+              <button
+                type="button"
+                className="toolbar-icon-button"
+                aria-label="Ẩn yêu cầu tham gia"
+                onClick={() => setDismissedLobbyMemberIds((current) => [
+                  ...new Set([...current, ...pendingMembers.map((member) => member.userId)])
+                ])}
+              >×</button>
             </header>
             <div className="lobby-request-list">
-              {pendingMembers.map((member) => <div className="lobby-request" key={member.userId}>
+              {pendingMembers
+                .filter((member) => !dismissedLobbyMemberIds.includes(member.userId))
+                .map((member) => <div className="lobby-request" key={member.userId}>
                 <div><strong>Thành viên · {member.userId.slice(0, 8)}</strong><time>{new Date(member.joinedAt).toLocaleTimeString("vi-VN", { hour: "2-digit", minute: "2-digit" })}</time></div>
                 <div className="lobby-request-actions">
                   <button className="button primary" disabled={lobbyDecisionUserId !== null} onClick={() => void decideLobbyMember(member.userId, "approve")}>{lobbyDecisionUserId === member.userId ? "Đang xử lý…" : "Duyệt"}</button>
