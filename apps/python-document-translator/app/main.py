@@ -4,12 +4,14 @@ import os
 from typing import Optional
 
 import fitz
+import pytesseract
 import requests
 from fastapi import FastAPI, Header, HTTPException
 from fastapi.responses import JSONResponse
 from openpyxl import load_workbook
 from pydantic import BaseModel
 from docx import Document
+from PIL import Image
 
 
 MAX_FILE_BYTES = 20 * 1024 * 1024
@@ -139,8 +141,8 @@ def translate_pdf(source: bytes, source_language: Optional[str], target_language
     found_text = False
 
     for page in document:
-        blocks = page.get_text("dict", sort=True).get("blocks", [])
         page_text = []
+        blocks = page.get_text("dict", sort=True).get("blocks", [])
         for block in blocks:
             if block.get("type") != 0:
                 continue
@@ -156,6 +158,59 @@ def translate_pdf(source: bytes, source_language: Optional[str], target_language
             translated = translate_text(original, source_language, target_language)
             found_text = True
             page_text.append(translated)
+
+        if not page_text:
+            plain_text = page.get_text("text", sort=True).strip()
+            if plain_text:
+                for paragraph in plain_text.split("\n\n"):
+                    original = paragraph.strip()
+                    if not original:
+                        continue
+                    if len(original) > 8000:
+                        raise HTTPException(status_code=413, detail="DOCUMENT_TRANSLATION_LIMIT")
+                    translated = translate_text(original, source_language, target_language)
+                    found_text = True
+                    page_text.append(translated)
+
+        if not page_text:
+            block_text = []
+            for block in page.get_text("blocks", sort=True):
+                if len(block) >= 5:
+                    text = block[4].strip() if isinstance(block[4], str) else ""
+                    if text:
+                        block_text.append(text)
+            for original in block_text:
+                if len(original) > 8000:
+                    raise HTTPException(status_code=413, detail="DOCUMENT_TRANSLATION_LIMIT")
+                translated = translate_text(original, source_language, target_language)
+                found_text = True
+                page_text.append(translated)
+
+        if not page_text:
+            pixmap = page.get_pixmap(matrix=fitz.Matrix(3, 3), alpha=False)
+            image = Image.frombytes("RGB", (pixmap.width, pixmap.height), pixmap.samples)
+            language_codes = {
+                "vi": "vie",
+                "ja": "jpn",
+                "ko": "kor",
+                "zh": "chi_sim",
+                "fr": "fra",
+                "de": "deu",
+                "es": "spa",
+                "en": "eng",
+            }
+            ocr_language = language_codes.get(source_language or "", "eng")
+            ocr_text = pytesseract.image_to_string(image, lang=ocr_language, config="--psm 6").strip()
+            if ocr_text:
+                for original in ocr_text.split("\n"):
+                    original = " ".join(original.split()).strip()
+                    if not original:
+                        continue
+                    if len(original) > 8000:
+                        raise HTTPException(status_code=413, detail="DOCUMENT_TRANSLATION_LIMIT")
+                    translated = translate_text(original, source_language, target_language)
+                    found_text = True
+                    page_text.append(translated)
 
         if page_text:
             if len(output_document.paragraphs) > 0:
