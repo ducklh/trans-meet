@@ -3,6 +3,24 @@ import { createRoot } from "react-dom/client";
 import { LiveKitRoom, ParticipantTile, RoomAudioRenderer, TrackToggle, useMaybeTrackRefContext, useRoomContext, useTracks, type TrackReferenceOrPlaceholder } from "@livekit/components-react";
 import "@livekit/components-styles";
 import { RoomEvent, Track } from "livekit-client";
+import {
+  CalendarDays,
+  Copy,
+  Eye,
+  Languages,
+  LoaderCircle,
+  LockKeyhole,
+  LogIn,
+  LogOut,
+  MessageSquareText,
+  Plus,
+  RefreshCw,
+  Search,
+  Settings,
+  Trash2,
+  UserRound,
+  Video
+} from "lucide-react";
 import "./style.css";
 
 const API = import.meta.env.VITE_API_URL || "/api/v1";
@@ -389,7 +407,12 @@ function App() {
   const [roomNameSaving, setRoomNameSaving] = useState(false);
   const [meetingHistoryRooms, setMeetingHistoryRooms] = useState<MeetingHistoryRoom[]>([]);
   const [meetingHistoryLoading, setMeetingHistoryLoading] = useState(false);
+  const [meetingHistorySearch, setMeetingHistorySearch] = useState("");
+  const [meetingHistoryFilter, setMeetingHistoryFilter] = useState<"all" | "active" | "ended">("all");
+  const [meetingHistorySort, setMeetingHistorySort] = useState<"newest" | "oldest">("newest");
   const [deletingRoomId, setDeletingRoomId] = useState<string | null>(null);
+  const [roomDeleteTargetId, setRoomDeleteTargetId] = useState<string | null>(null);
+  const [roomJoining, setRoomJoining] = useState(false);
   const [roomHistoryRoom, setRoomHistoryRoom] = useState<MeetingHistoryRoom | null>(null);
   const [roomHistoryMessages, setRoomHistoryMessages] = useState<RoomChatMessage[]>([]);
   const [roomHistoryHasMore, setRoomHistoryHasMore] = useState(false);
@@ -1045,6 +1068,8 @@ function App() {
   }
 
   async function joinRoom() {
+    if (roomJoining) return;
+    setRoomJoining(true);
     setMessage("");
     try {
       const joined = await request<{ roomId: string; status: string; message: string }>("/rooms/join", {
@@ -1064,6 +1089,8 @@ function App() {
       await enterRoom(joined.roomId);
     } catch (error) {
       setMessage(error instanceof Error ? error.message : "Không thể tham gia phòng.");
+    } finally {
+      setRoomJoining(false);
     }
   }
 
@@ -1659,7 +1686,7 @@ function App() {
   }
 
   async function deleteRoom(id: string) {
-    if (!window.confirm("Xóa vĩnh viễn phòng cùng toàn bộ tin nhắn, thành viên và lời mời? Thao tác này không thể hoàn tác.")) return;
+    setRoomDeleteTargetId(null);
     setDeletingRoomId(id);
     try {
       await request(`/rooms/${id}`, { method: "DELETE" });
@@ -1825,20 +1852,38 @@ function App() {
     ? [room.roomSourceLanguage, room.roomTargetLanguage].filter((language): language is string => Boolean(language))
     : [];
   const creationLanguages = targetLanguages.filter((language) => language.code !== roomCreateTargetLanguage);
+  const filteredMeetingHistoryRooms = meetingHistoryRooms
+    .filter((historyRoom) => {
+      const available = !historyRoom.closedAt && new Date(historyRoom.expiresAt).getTime() > Date.now();
+      const matchesFilter = meetingHistoryFilter === "all"
+        || (meetingHistoryFilter === "active" && available)
+        || (meetingHistoryFilter === "ended" && !available);
+      const query = meetingHistorySearch.trim().toLowerCase();
+      return matchesFilter && (
+        !query
+        || historyRoom.name.toLowerCase().includes(query)
+        || historyRoom.code.toLowerCase().includes(query)
+      );
+    })
+    .sort((a, b) => {
+      const aTime = new Date(a.createdAt).getTime();
+      const bTime = new Date(b.createdAt).getTime();
+      return meetingHistorySort === "newest" ? bTime - aTime : aTime - bTime;
+    });
 
   return (
     <div className={page === "meeting" ? "app-shell meeting-shell" : "app-shell"}>
       <aside className="sidebar">
         <div className="brand"><span className="brand-icon">T</span><span>Trans Meet</span></div>
         <div className="nav-label">WORKSPACE</div>
-        <button className={page === "translate" ? "nav-item active" : "nav-item"} onClick={() => setPage("translate")}>✳ <span>Dịch tin nhắn</span></button>
-        <button className={page === "documents" ? "nav-item active" : "nav-item"} onClick={() => setPage("documents")}>▤ <span>Tài liệu</span></button>
-        <button className={page === "history" ? "nav-item active" : "nav-item"} onClick={() => setPage("history")}>◷ <span>Lịch sử</span></button>
-        <button className={page === "meeting" || page === "rooms" || page === "room-history" ? "nav-item active" : "nav-item"} onClick={() => setPage("rooms")}>◉ <span>Phòng họp</span></button>
+        <button className={page === "translate" ? "nav-item active" : "nav-item"} onClick={() => setPage("translate")}><MessageSquareText size={18} /><span>Dịch tin nhắn</span></button>
+        <button className={page === "documents" ? "nav-item active" : "nav-item"} onClick={() => setPage("documents")}><CalendarDays size={18} /><span>Tài liệu</span></button>
+        <button className={page === "history" ? "nav-item active" : "nav-item"} onClick={() => setPage("history")}><Eye size={18} /><span>Lịch sử</span></button>
+        <button className={page === "meeting" || page === "rooms" || page === "room-history" ? "nav-item active" : "nav-item"} onClick={() => setPage("rooms")}><Video size={18} /><span>Phòng họp</span></button>
         <div className="sidebar-spacer" />
-        <button className="nav-item" onClick={openLanguagePreferenceDialog}>文 <span>Ngôn ngữ mặc định</span></button>
-        <button className={page === "settings" ? "nav-item active" : "nav-item"} onClick={() => setPage("settings")}>⚙ <span>Tài khoản &amp; bảo mật</span></button>
-        <div className="profile"><div className="avatar">{user.email.slice(0, 1).toUpperCase()}</div><div className="profile-meta"><strong>{user.email}</strong><small>{user.emailVerified ? "Tài khoản đã xác minh" : "Chưa xác minh email"}</small></div><button className="icon-button" title="Đăng xuất" onClick={() => void logout()}>↪</button></div>
+        <button className="nav-item" onClick={openLanguagePreferenceDialog}><Languages size={18} /><span>Ngôn ngữ mặc định</span></button>
+        <button className={page === "settings" ? "nav-item active" : "nav-item"} onClick={() => setPage("settings")}><Settings size={18} /><span>Tài khoản &amp; bảo mật</span></button>
+        <div className="profile"><div className="avatar">{user.email.slice(0, 1).toUpperCase()}</div><div className="profile-meta"><strong>{user.email}</strong><small>{user.emailVerified ? "Tài khoản đã xác minh" : "Chưa xác minh email"}</small></div><button className="icon-button" title="Đăng xuất" aria-label="Đăng xuất" onClick={() => void logout()}><LogOut size={17} /></button></div>
       </aside>
       {languagePreferenceDialogOpen && <div
         className="language-preference-backdrop"
@@ -1877,8 +1922,34 @@ function App() {
           </div>
         </section>
       </div>}
+      {roomDeleteTargetId && <div
+        className="room-delete-backdrop"
+        role="presentation"
+        onMouseDown={(event) => {
+          if (event.target === event.currentTarget) setRoomDeleteTargetId(null);
+        }}
+      >
+        <section className="room-delete-dialog" role="dialog" aria-modal="true" aria-labelledby="room-delete-title">
+          <div className="room-delete-icon"><Trash2 size={20} /></div>
+          <div><span className="section-kicker">XÓA PHÒNG HỌP</span><h2 id="room-delete-title">Xác nhận xóa phòng?</h2></div>
+          <p>Phòng, tin nhắn, thành viên và lời mời liên quan sẽ bị xóa vĩnh viễn. Thao tác này không thể hoàn tác.</p>
+          <div className="room-delete-actions">
+            <button type="button" className="button secondary" onClick={() => setRoomDeleteTargetId(null)}>Hủy</button>
+            <button type="button" className="button danger" disabled={deletingRoomId === roomDeleteTargetId} onClick={() => void deleteRoom(roomDeleteTargetId)}>
+              {deletingRoomId === roomDeleteTargetId ? <><LoaderCircle className="spin" size={15} /> Đang xóa…</> : "Xác nhận xóa"}
+            </button>
+          </div>
+        </section>
+      </div>}
       <main className={page === "meeting" ? "main meeting-main" : "main"}>
-        <header className="topbar"><div><span className="eyebrow">TRANS MEET / WORKSPACE</span><h1>{page === "translate" ? "Dịch tin nhắn" : page === "documents" ? "Dịch tài liệu" : page === "history" ? "Lịch sử dịch" : page === "settings" ? "Tài khoản & bảo mật" : page === "meeting" ? "Phòng họp" : page === "room-history" ? "Nội dung cuộc họp" : "Cuộc họp"}</h1></div><div className="secure-pill"><span /> Phiên được bảo vệ</div></header>
+        <header className="topbar">
+          <div>
+            <span className="eyebrow">TRANS MEET / WORKSPACE</span>
+            <h1>{page === "translate" ? "Dịch tin nhắn" : page === "documents" ? "Dịch tài liệu" : page === "history" ? "Lịch sử dịch" : page === "settings" ? "Tài khoản & bảo mật" : page === "meeting" ? "Phòng họp" : page === "room-history" ? "Nội dung cuộc họp" : "Cuộc họp"}</h1>
+            {(page === "rooms" || page === "room-history") && <p className="workspace-subtitle">Quản lý và tạo các cuộc họp trực tuyến của bạn.</p>}
+          </div>
+          <div className="secure-pill"><span /> Phiên được bảo vệ</div>
+        </header>
         {message && <div className="notice" role="status">
           <span>{message}</span>
           <button type="button" aria-label="Đóng thông báo" onClick={() => setMessage("")}>×</button>
@@ -1891,42 +1962,55 @@ function App() {
         </section>}
         {page === "documents" && <section className="content-card narrow"><span className="section-kicker">TÀI LIỆU</span><h2>Dịch tệp riêng tư</h2><p>Hỗ trợ PDF có lớp văn bản hoặc PDF quét bằng OCR, DOCX và XLSX, tối đa 20 MiB. Bảng tính XLSX giữ nguyên bố cục, kiểu ô và công thức; PDF/DOCX được xuất thành DOCX.</p><div className="drop-zone"><input type="file" accept=".pdf,.docx,.xlsx,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" onChange={(event) => setDocumentFile(event.target.files?.[0] || null)} /><strong>{documentFile?.name || "Chọn một tệp PDF, DOCX hoặc XLSX"}</strong><span>PDF có lớp văn bản hoặc PDF scan được hỗ trợ OCR</span></div><label className="inline-label">Dịch sang<select value={targetFileLanguage} onChange={(event) => setTargetFileLanguage(event.target.value)}>{targetLanguages.map((language) => <option key={language.code} value={language.code}>{language.name}</option>)}</select></label><button className="button primary" disabled={!documentFile || busy} onClick={() => void uploadDocument()}>{busy ? "Đang tải…" : "Tải lên và dịch"} <span>→</span></button>{documentJob && <div className="job-card"><strong>{documentStatusLabels[documentJob.status] || documentJob.status}</strong><span>{documentJob.progress}%</span>{documentJob.errorCode && <small>{documentErrorMessages[documentJob.errorCode] || "Không thể xử lý tệp này."}</small>}<div className="progress"><i style={{ width: `${documentJob.progress}%` }} /></div>{documentJob.status === "COMPLETED" && <button className="button secondary" onClick={() => void downloadDocument()}>Tải tệp kết quả</button>}<button className="button danger" onClick={() => void deleteDocument()}>Xóa tài liệu</button></div>}</section>}
         {page === "rooms" && <section className="content-card rooms-card">
-          <span className="section-kicker">PHÒNG HỌP TRỰC TUYẾN</span>
-          <h2>Gặp gỡ không rào cản</h2>
-          <p>Tạo phòng riêng hoặc tham gia bằng mã/link mời. Host duyệt từng thành viên trước khi kết nối media.</p>
           <div className="room-actions-grid">
             <section className="room-action-card">
-              <span className="section-kicker">TẠO PHÒNG</span>
-              <h3>Khởi tạo cuộc họp</h3>
-              <label className="field">Tên phòng<input value={roomName} onChange={(event) => setRoomName(event.target.value)} /></label>
-              <label className="field">Ngôn ngữ của người tạo<select value={roomCreateSourceLanguage} onChange={(event) => setRoomCreateSourceLanguage(event.target.value)}>
+              <div className="room-action-heading"><div className="room-action-icon"><Plus size={18} /></div><div><span className="section-kicker">CUỘC HỌP MỚI</span><h3>Khởi tạo cuộc họp</h3></div></div>
+              <label className="field">Tên phòng<input value={roomName} onChange={(event) => setRoomName(event.target.value)} placeholder="Ví dụ: Cuộc họp nhóm" /></label>
+              <div className="room-language-fields">
+                <label className="field">Ngôn ngữ của người tạo<select value={roomCreateSourceLanguage} onChange={(event) => setRoomCreateSourceLanguage(event.target.value)}>
                 {creationLanguages.map((language) => <option key={language.code} value={language.code}>{language.name}</option>)}
-              </select></label>
-              <label className="field">Ngôn ngữ của thành viên<select value={roomCreateTargetLanguage} onChange={(event) => setRoomCreateTargetLanguage(event.target.value)}>
+                </select></label>
+                <label className="field">Ngôn ngữ của thành viên<select value={roomCreateTargetLanguage} onChange={(event) => setRoomCreateTargetLanguage(event.target.value)}>
                 {targetLanguages.filter((language) => language.code !== roomCreateSourceLanguage).map((language) => <option key={language.code} value={language.code}>{language.name}</option>)}
-              </select></label>
-              <label className="field">Mật khẩu phòng tùy chọn<input type="password" minLength={10} maxLength={128} value={roomCreatePassword} onChange={(event) => setRoomCreatePassword(event.target.value)} placeholder="Ít nhất 10 ký tự" /></label>
-              <button className="button primary full" disabled={roomCreating || targetLanguages.length < 2 || roomCreateSourceLanguage === roomCreateTargetLanguage} onClick={() => void createRoom()}>{roomCreating ? "Đang tạo phòng…" : "Tạo phòng mới"} <span>→</span></button>
+                </select></label>
+              </div>
+              <label className="field">Mật khẩu phòng tùy chọn<div className="input-with-icon"><LockKeyhole size={15} /><input type="password" minLength={10} maxLength={128} value={roomCreatePassword} onChange={(event) => setRoomCreatePassword(event.target.value)} placeholder="Ít nhất 10 ký tự" /></div></label>
+              <button className="button primary full room-primary-action" disabled={roomCreating || !roomName.trim() || targetLanguages.length < 2 || roomCreateSourceLanguage === roomCreateTargetLanguage} onClick={() => void createRoom()}>
+                {roomCreating ? <><LoaderCircle className="spin" size={16} /> Đang tạo phòng…</> : <>Tạo phòng mới <Plus size={16} /></>}
+              </button>
             </section>
             <section className="room-action-card">
-              <span className="section-kicker">THAM GIA PHÒNG</span>
-              <h3>Vào cuộc họp có sẵn</h3>
-              <label className="field">Mã phòng<input value={roomCode} onChange={(event) => setRoomCode(event.target.value)} placeholder="Nhập mã phòng" /></label>
-              <label className="field">Link mời hoặc mã lời mời<input value={roomInviteToken} onChange={(event) => setRoomInviteToken(event.target.value)} placeholder="Dán token hoặc mở link được chia sẻ" /></label>
-              <label className="field">Mật khẩu phòng (nếu có)<input type="password" value={roomPassword} onChange={(event) => setRoomPassword(event.target.value)} /></label>
-              <button className="button secondary full" disabled={!roomCode && !roomInviteToken} onClick={() => void joinRoom()}>Tham gia phòng</button>
+              <div className="room-action-heading"><div className="room-action-icon join"><LogIn size={18} /></div><div><span className="section-kicker">THAM GIA</span><h3>Vào cuộc họp có sẵn</h3></div></div>
+              <label className="field">Mã phòng<div className="input-with-icon"><Video size={15} /><input value={roomCode} onChange={(event) => setRoomCode(event.target.value)} placeholder="Nhập mã phòng" /></div></label>
+              <label className="field">Link mời hoặc mã lời mời<div className="input-with-icon"><Copy size={15} /><input value={roomInviteToken} onChange={(event) => setRoomInviteToken(event.target.value)} placeholder="Dán link hoặc mã lời mời" /></div></label>
+              <label className="field">Mật khẩu phòng (nếu có)<div className="input-with-icon"><LockKeyhole size={15} /><input type="password" value={roomPassword} onChange={(event) => setRoomPassword(event.target.value)} placeholder="Mật khẩu phòng" /></div></label>
+              <button className="button secondary full room-primary-action join-action" disabled={roomJoining || (!roomCode.trim() && !roomInviteToken.trim())} onClick={() => void joinRoom()}>
+                {roomJoining ? <><LoaderCircle className="spin" size={16} /> Đang tham gia…</> : <>Tham gia phòng <LogIn size={16} /></>}
+              </button>
             </section>
           </div>
           <section className="meeting-history">
-            <header>
-              <div><h3>Phòng đã tham gia</h3><p>Phòng đang mở có thể vào lại; phòng đã kết thúc chỉ xem được tin nhắn đã lưu.</p></div>
-              <button className="button secondary" disabled={meetingHistoryLoading} onClick={() => void loadMeetingHistoryRooms()}>{meetingHistoryLoading ? "Đang tải…" : "Làm mới"}</button>
+            <header className="meeting-history-header">
+              <div><span className="section-kicker">KHOẠNG HỌP CỦA BẠN</span><h3>Phòng đã tham gia <span className="room-count">{meetingHistoryRooms.length}</span></h3><p>Theo dõi các cuộc họp đang hoạt động và nội dung đã lưu.</p></div>
+              <button className="toolbar-icon-button refresh-button" disabled={meetingHistoryLoading} onClick={() => void loadMeetingHistoryRooms()} aria-label="Làm mới danh sách" title="Làm mới"><RefreshCw size={16} className={meetingHistoryLoading ? "spin" : ""} /></button>
             </header>
+            <div className="meeting-history-toolbar">
+              <label className="room-search"><Search size={16} /><input value={meetingHistorySearch} onChange={(event) => setMeetingHistorySearch(event.target.value)} placeholder="Tìm theo tên hoặc mã phòng" /></label>
+              <div className="room-filter-tabs" aria-label="Lọc trạng thái phòng">
+                <button className={meetingHistoryFilter === "all" ? "active" : ""} onClick={() => setMeetingHistoryFilter("all")}>Tất cả</button>
+                <button className={meetingHistoryFilter === "active" ? "active" : ""} onClick={() => setMeetingHistoryFilter("active")}>Đang diễn ra</button>
+                <button className={meetingHistoryFilter === "ended" ? "active" : ""} onClick={() => setMeetingHistoryFilter("ended")}>Đã kết thúc</button>
+              </div>
+              <select className="room-sort" value={meetingHistorySort} onChange={(event) => setMeetingHistorySort(event.target.value as "newest" | "oldest")} aria-label="Sắp xếp phòng">
+                <option value="newest">Mới nhất</option>
+                <option value="oldest">Cũ nhất</option>
+              </select>
+            </div>
             {meetingHistoryLoading && meetingHistoryRooms.length === 0
-              ? <p className="room-history-empty">Đang tải danh sách phòng…</p>
-              : meetingHistoryRooms.length === 0
-                ? <p className="room-history-empty">Bạn chưa tham gia phòng họp nào.</p>
-                : <div className="meeting-history-list">{meetingHistoryRooms.map((historyRoom) => {
+              ? <div className="meeting-history-list">{[1, 2, 3].map((item) => <div className="meeting-history-skeleton" key={item}><i /><i /><i /></div>)}</div>
+              : filteredMeetingHistoryRooms.length === 0
+                ? <div className="room-history-empty"><div className="empty-state-icon"><Video size={22} /></div><strong>{meetingHistoryRooms.length === 0 ? "Chưa có cuộc họp nào" : "Không tìm thấy phòng phù hợp"}</strong><p>{meetingHistoryRooms.length === 0 ? "Tạo cuộc họp đầu tiên để bắt đầu làm việc cùng đội của bạn." : "Thử thay đổi từ khóa hoặc bộ lọc trạng thái."}</p>{meetingHistoryRooms.length === 0 && <button className="button primary" onClick={() => document.querySelector<HTMLInputElement>(".room-action-card input")?.focus()}><Plus size={15} /> Tạo cuộc họp mới</button>}</div>
+                : <div className="meeting-history-list">{filteredMeetingHistoryRooms.map((historyRoom) => {
                   const available = !historyRoom.closedAt && new Date(historyRoom.expiresAt).getTime() > Date.now();
                   const roomStatus = !available
                     ? "Đã kết thúc"
@@ -1934,22 +2018,29 @@ function App() {
                       ? "Đang khóa"
                       : historyRoom.status === "left"
                         ? "Đã rời"
-                        : "Đang mở";
+                        : "Đang diễn ra";
                   return <article className="meeting-history-card" key={historyRoom.id}>
                     <div className="meeting-history-card-heading">
-                      <strong>{historyRoom.name}</strong>
-                      <span className={`meeting-history-status${available && !historyRoom.locked ? " active" : ""}`}>{roomStatus}</span>
+                      <div className="meeting-card-title"><div className="meeting-card-icon"><Video size={17} /></div><strong>{historyRoom.name}</strong></div>
+                      <span className={`meeting-history-status${available && !historyRoom.locked ? " active" : " ended"}`}><i />{roomStatus}</span>
                     </div>
-                    <p>{historyRoom.role === "host" ? "Host" : "Thành viên"} · {historyRoom.roomSourceLanguage} ⇄ {historyRoom.roomTargetLanguage} · Mã {historyRoom.code} · {new Date(historyRoom.createdAt).toLocaleString("vi-VN")}</p>
+                    <div className="meeting-card-meta">
+                      <span><UserRound size={13} /> {historyRoom.role === "host" ? "Host" : "Thành viên"}</span>
+                      <span><Languages size={13} /> {historyRoom.roomSourceLanguage} ⇄ {historyRoom.roomTargetLanguage}</span>
+                    </div>
+                    <button className="meeting-code" title="Sao chép mã phòng" onClick={() => void copyText(historyRoom.code, "Đã sao chép mã phòng.")}><span>Mã phòng</span><strong>{historyRoom.code}</strong><Copy size={14} /></button>
+                    <div className="meeting-card-time"><CalendarDays size={13} /> {new Date(historyRoom.createdAt).toLocaleString("vi-VN")}</div>
                     <div className="meeting-history-actions">
                       <button className="button secondary" onClick={() => void openMeetingHistoryRoom(historyRoom)}>
                         {available && !historyRoom.locked ? historyRoom.status === "left" ? "Vào lại phòng" : "Vào phòng" : "Xem nội dung"}
                       </button>
                       {historyRoom.role === "host" && <button
-                        className="button danger"
+                        className="icon-action danger-icon"
                         disabled={deletingRoomId === historyRoom.id}
-                        onClick={() => void deleteRoom(historyRoom.id)}
-                      >{deletingRoomId === historyRoom.id ? "Đang xóa…" : "Xóa phòng"}</button>}
+                        onClick={() => setRoomDeleteTargetId(historyRoom.id)}
+                        aria-label="Xóa phòng"
+                        title="Xóa phòng"
+                      >{deletingRoomId === historyRoom.id ? <LoaderCircle className="spin" size={16} /> : <Trash2 size={16} />}</button>}
                     </div>
                   </article>;
                 })}</div>}
@@ -1962,7 +2053,7 @@ function App() {
               {roomHistoryRoom.role === "host" && <button
                 className="button danger"
                 disabled={deletingRoomId === roomHistoryRoom.id}
-                onClick={() => void deleteRoom(roomHistoryRoom.id)}
+                onClick={() => setRoomDeleteTargetId(roomHistoryRoom.id)}
               >{deletingRoomId === roomHistoryRoom.id ? "Đang xóa…" : "Xóa phòng"}</button>}
               <button className="button secondary" onClick={() => setPage("rooms")}>Quay lại danh sách</button>
             </div>

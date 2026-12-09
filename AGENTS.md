@@ -11,13 +11,13 @@ For documentation-only changes, update the map only if its guidance or system fa
 ## Repository map
 
 - The root is an npm-workspaces monorepo. The canonical scripts are in [package.json](./package.json).
-- **Web meeting and user UI:** [apps/web/src/main.tsx](./apps/web/src/main.tsx), styles in [apps/web/src/style.css](./apps/web/src/style.css). The Vite dev server proxies `/api` to the API on port 4000; see [apps/web/vite.config.ts](./apps/web/vite.config.ts).
+- **Web meeting and user UI:** [apps/web/src/main.tsx](./apps/web/src/main.tsx), styles in [apps/web/src/style.css](./apps/web/src/style.css). The Vite dev server proxies `/api` to the API on port 4000; see [apps/web/vite.config.ts](./apps/web/vite.config.ts). Keep meeting-room chat/media UI isolated from workspace homepage changes.
 - **Admin UI:** [apps/admin/src/main.tsx](./apps/admin/src/main.tsx), styles in [apps/admin/src/style.css](./apps/admin/src/style.css). It uses the same `/api/v1` API, with admin-specific routes.
 - **Java API (current backend):** controllers under [apps/java-api/src/main/java/io/transmeet/controller](./apps/java-api/src/main/java/io/transmeet/controller), business operations under `service/`, DTOs in `dto/ApiDtos.java`, persistence entities/repositories under `entity/` and `repository/`. Security and WebSocket setup live in `SecurityConfiguration.java`, `SecurityIpPolicyFilter.java`, and `RoomWebSocketConfiguration.java`.
 - **Database:** PostgreSQL schema changes use Flyway migrations in [apps/java-api/src/main/resources/db/migration](./apps/java-api/src/main/resources/db/migration). Add a new migration for schema changes; do not edit an already-applied migration.
 - **LiveKit speech agent:** [apps/agent/src/index.ts](./apps/agent/src/index.ts) consumes microphone/system-audio tracks, checks per-member consent through the Java internal API, publishes realtime events through Redis, and sends finalized speech chat to the API. Per-member noise filtering is an opt-in STT-only RNNoise stage in [apps/agent/src/noise-filter.ts](./apps/agent/src/noise-filter.ts); it does not alter call audio. Transcript buffering, chunking, and silence timing are in [apps/agent/src/speech-chat.ts](./apps/agent/src/speech-chat.ts).
 - **Document services:** Java document API/job handling is in `DocumentController`, `DocumentApplicationService`, `DocumentJobClaimer`, and `DocumentProcessor`. The isolated Node validation/extraction service is [apps/parser/src/server.ts](./apps/parser/src/server.ts); the Python document translation/OCR service is [apps/python-document-translator/app/main.py](./apps/python-document-translator/app/main.py). Check the relevant file-type path before changing document behavior.
-- **Shared translation:** provider selection and protections are in [packages/translation-provider/src/index.ts](./packages/translation-provider/src/index.ts); shared language/types are in [packages/shared/src/index.ts](./packages/shared/src/index.ts).
+- **Translation:** Java provider selection, translation adapters (Gemini, Google, and LM Studio), masking, and glossary handling are in [apps/java-api/src/main/java/io/transmeet/service/TranslationService.java](./apps/java-api/src/main/java/io/transmeet/service/TranslationService.java). Provider settings are bound in [apps/java-api/src/main/java/io/transmeet/config/TransMeetProperties.java](./apps/java-api/src/main/java/io/transmeet/config/TransMeetProperties.java); shared language/types are in [packages/shared/src/index.ts](./packages/shared/src/index.ts).
 - **Runtime topology/config:** [docker-compose.yml](./docker-compose.yml) defines web, admin, Java API, agent, parser, Python document translator, database, Redis, LiveKit, and supporting services. Environment variable names/defaults are documented in [.env.example](./.env.example). Never put secrets in this guide or source control.
 
 ## Main request flows
@@ -51,6 +51,8 @@ For documentation-only changes, update the map only if its guidance or system fa
 
 ## Change log
 
+- 2026-12-09: Redesigned the meeting workspace homepage with a dark premium SaaS layout, Lucide icons, filters, skeletons, and confirmation modal; room chat remained unchanged.
+- 2026-12-09: Added configurable OpenAI-compatible LM Studio translation for text, chat, and documents.
 - 2026-12-09: Added host-selected room language pairs, reverse defaults for members, and API enforcement.
 - 2026-12-09: Pruned development dependencies from the agent runtime image.
 - 2026-12-09: Increased npm download concurrency for the agent image build.
