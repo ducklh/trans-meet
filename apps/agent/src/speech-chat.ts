@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 
 export const SPEECH_CHAT_IDLE_TIMEOUT_MS = 2000;
-export const SPEECH_CHAT_MAX_MESSAGE_LENGTH = 200;
+export const SPEECH_CHAT_MAX_MESSAGE_LENGTH = 2000;
 
 export interface SpeechTranscriptEvent {
   type: "speech-transcript";

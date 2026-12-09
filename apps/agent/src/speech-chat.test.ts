@@ -101,11 +101,11 @@ test("stable long speech is sent while listening continues with the remaining te
 
 test("stable speech is sent as soon as it reaches the message limit", () => {
   const buffer = createSpeechTranscriptBuffer("speaker-1");
-  buffer.update("item-1", "a".repeat(20), true);
+  buffer.update("item-1", "a".repeat(SPEECH_CHAT_MAX_MESSAGE_LENGTH), true);
 
-  const [chunk] = buffer.takeFinalizedChunks(20);
+  const [chunk] = buffer.takeFinalizedChunks();
 
-  assert.equal(chunk.sourceText, "a".repeat(20));
+  assert.equal(chunk.sourceText.length, SPEECH_CHAT_MAX_MESSAGE_LENGTH);
   assert.deepEqual(buffer.finalize(), null);
 });
 

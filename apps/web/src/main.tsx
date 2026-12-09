@@ -9,6 +9,54 @@ const API = import.meta.env.VITE_API_URL || "/api/v1";
 const LIVEKIT_FALLBACK = import.meta.env.VITE_LIVEKIT_URL || "ws://localhost:7880";
 const ACTIVE_ROOM_SESSION_KEY = "trans-meet.active-room-id";
 const ROOM_ID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+const CHAT_DISPLAY_PARAGRAPH_LENGTH = 420;
+
+function findChatDisplaySplit(text: string): number {
+  const lowerBound = Math.floor(CHAT_DISPLAY_PARAGRAPH_LENGTH * 0.6);
+  const upperBound = Math.min(CHAT_DISPLAY_PARAGRAPH_LENGTH, text.length);
+
+  for (let index = upperBound - 1; index >= lowerBound; index -= 1) {
+    const character = text[index];
+    const nextCharacter = text[index + 1] ?? "";
+    const isSentenceEnding = ".!?;:".includes(character) && /\s/.test(nextCharacter);
+    const isCjkSentenceEnding = "。！？".includes(character);
+    if (isSentenceEnding || isCjkSentenceEnding) {
+      return index + 1;
+    }
+  }
+  for (let index = upperBound - 1; index >= lowerBound; index -= 1) {
+    const character = text[index];
+    const nextCharacter = text[index + 1] ?? "";
+    const isCommaWithSpace = character === "," && /\s/.test(nextCharacter);
+    const isCjkClauseEnding = "，、".includes(character);
+    if (isCommaWithSpace || isCjkClauseEnding) {
+      return index + 1;
+    }
+  }
+  for (let index = upperBound - 1; index >= lowerBound; index -= 1) {
+    if (/\s/.test(text[index])) return index;
+  }
+
+  let splitAt = upperBound;
+  const lastCodeUnit = text.charCodeAt(splitAt - 1);
+  const nextCodeUnit = text.charCodeAt(splitAt);
+  if (lastCodeUnit >= 0xd800 && lastCodeUnit <= 0xdbff && nextCodeUnit >= 0xdc00 && nextCodeUnit <= 0xdfff) {
+    splitAt -= 1;
+  }
+  return splitAt;
+}
+
+function formatChatTextForDisplay(text: string): string {
+  const paragraphs: string[] = [];
+  let remaining = text.trim();
+  while (remaining.length > CHAT_DISPLAY_PARAGRAPH_LENGTH) {
+    const splitAt = findChatDisplaySplit(remaining);
+    paragraphs.push(remaining.slice(0, splitAt).trim());
+    remaining = remaining.slice(splitAt).trim();
+  }
+  if (remaining) paragraphs.push(remaining);
+  return paragraphs.join("\n\n");
+}
 
 type User = { id: string; email: string; emailVerified: boolean; preferredLanguage?: string | null };
 type RoomInfo = { id: string; code: string; name: string; realtimeEnabled?: boolean };
@@ -60,6 +108,7 @@ const SystemAudioCaptureBridge = React.forwardRef<SystemAudioCaptureHandle, {
 }>(({ onEnded, onError }, ref) => {
   const room = useRoomContext();
   const trackRef = useRef<MediaStreamTrack | null>(null);
+  const captureRef = useRef<MediaStream | null>(null);
   const mountedRef = useRef(false);
   const trackEndedHandlerRef = useRef<(() => void) | null>(null);
   const onEndedRef = useRef(onEnded);
@@ -69,19 +118,22 @@ const SystemAudioCaptureBridge = React.forwardRef<SystemAudioCaptureHandle, {
 
   const stop = async (notify = false) => {
     const track = trackRef.current;
-    if (!track) return;
+    const capture = captureRef.current;
+    if (!track && !capture) return;
     trackRef.current = null;
+    captureRef.current = null;
     if (trackEndedHandlerRef.current) {
-      track.removeEventListener("ended", trackEndedHandlerRef.current);
+      track?.removeEventListener("ended", trackEndedHandlerRef.current);
       trackEndedHandlerRef.current = null;
     }
     let unpublishError: unknown;
     try {
-      await room.localParticipant.unpublishTrack(track, true);
+      if (track) await room.localParticipant.unpublishTrack(track, true);
     } catch (error) {
       unpublishError = error;
     } finally {
-      track.stop();
+      if (capture) capture.getTracks().forEach((captureTrack) => captureTrack.stop());
+      else track?.stop();
       if (notify) onEndedRef.current();
     }
     if (unpublishError) throw unpublishError;
@@ -99,7 +151,6 @@ const SystemAudioCaptureBridge = React.forwardRef<SystemAudioCaptureHandle, {
         throw new Error("Cuộc gọi đã kết thúc trước khi bắt đầu chia sẻ âm thanh.");
       }
       const audioTrack = capture.getAudioTracks()[0];
-      capture.getVideoTracks().forEach((track) => track.stop());
       if (!audioTrack) {
         capture.getTracks().forEach((track) => track.stop());
         throw new Error("Không lấy được audio. Hãy chọn tab/cửa sổ có âm thanh và cho phép chia sẻ audio.");
@@ -115,6 +166,7 @@ const SystemAudioCaptureBridge = React.forwardRef<SystemAudioCaptureHandle, {
           throw new Error("Không thể bắt đầu chia sẻ âm thanh hệ thống.");
         }
         trackRef.current = audioTrack;
+        captureRef.current = capture;
         const handleEnded = () => {
           void stop(true).catch((error: unknown) => onErrorRef.current(error));
         };
@@ -1776,8 +1828,8 @@ function App() {
               : roomHistoryMessages.map((item) => <article className="room-history-message" key={item.messageId}>
                 <header><span>{item.senderId === user.id ? "Bạn" : `Thành viên ${item.senderId.slice(0, 8)}`}</span><time>{new Date(item.createdAt).toLocaleString("vi-VN")}</time></header>
                 <small>{item.audioSource === "system_audio" ? "Âm thanh hệ thống" : item.audioSource === "microphone" ? "Micro" : "Tin nhắn văn bản"}</small>
-                <p>{item.sourceText}</p>
-                {item.translatedText && <p className="room-history-translation">{item.translatedText}</p>}
+                <p>{formatChatTextForDisplay(item.sourceText)}</p>
+                {item.translatedText && <p className="room-history-translation">{formatChatTextForDisplay(item.translatedText)}</p>}
               </article>)}
           </div>
         </section>}
@@ -2034,11 +2086,11 @@ function App() {
                         {" · "}
                         {isOwnMessage ? "Tin nhắn gốc của bạn" : `Tin nhắn gốc${item.sourceLanguage ? ` · ${sourceLanguages.find((language) => language.code === item.sourceLanguage)?.name || item.sourceLanguage.toUpperCase()}` : ""}`}
                       </small>
-                      <p>{item.sourceText}</p>
+                      <p>{formatChatTextForDisplay(item.sourceText)}</p>
                     </div>
                     {!unchanged && item.translatedText && item.targetLanguage && <div className="room-chat-copy translated">
                       <small>{isOwnMessage ? "Bản dịch gửi đi" : "Bản dịch"} · {targetLanguages.find((language) => language.code === item.targetLanguage)?.name || item.targetLanguage.toUpperCase()}</small>
-                      <p>{item.translatedText}</p>
+                      <p>{formatChatTextForDisplay(item.translatedText)}</p>
                     </div>}
                     {item.translationStatus === "pending" && <div className="room-chat-translation-state" role="status">Đang dịch…</div>}
                     {item.translationStatus === "failed" && <div className="room-chat-translation-state failed" role="status">Chưa dịch được. Tin nhắn gốc vẫn được lưu.</div>}
@@ -2077,7 +2129,7 @@ function App() {
                           {" · "}
                           {transcript.isFinal ? "đang chờ gửi" : "đang nghe"}
                         </small>
-                        <p>{transcript.sourceText}</p>
+                        <p>{formatChatTextForDisplay(transcript.sourceText)}</p>
                       </div>
                       {transcript.status === "translating" && <div className="room-chat-translation-state" role="status">Đang dịch…</div>}
                     </article>
