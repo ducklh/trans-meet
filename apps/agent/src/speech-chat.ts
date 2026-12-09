@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 
 export const SPEECH_CHAT_IDLE_TIMEOUT_MS = 2000;
-export const SPEECH_CHAT_MAX_MESSAGE_LENGTH = 600;
+export const SPEECH_CHAT_MAX_MESSAGE_LENGTH = 200;
 
 export interface SpeechTranscriptEvent {
   type: "speech-transcript";
@@ -36,6 +36,14 @@ function splitSpeechTextAtLimit(text: string, maxLength: number): { chunk: strin
     if (".!?;:".includes(text[index]) && /\s/.test(text[index + 1] ?? "")) {
       splitAt = index + 1;
       break;
+    }
+  }
+  if (splitAt < 0) {
+    for (let index = maxLength - 1; index >= lowerBound; index -= 1) {
+      if (text[index] === "," && /\s/.test(text[index + 1] ?? "")) {
+        splitAt = index + 1;
+        break;
+      }
     }
   }
   if (splitAt < 0) {
@@ -172,7 +180,7 @@ export function createSpeechTranscriptBuffer(
           stableSegments.push(entry);
         }
         const stableText = stableSegments.map(([, segment]) => segment.text).filter(Boolean).join(" ");
-        if (stableText.length <= maxLength) break;
+        if (stableText.length < maxLength) break;
 
         const { chunk, remainder } = splitSpeechTextAtLimit(stableText, maxLength);
         if (!chunk) throw new Error("Unable to split speech text within the maximum message length.");

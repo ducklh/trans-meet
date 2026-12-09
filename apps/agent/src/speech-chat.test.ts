@@ -59,7 +59,24 @@ test("long speech is split at natural boundaries without exceeding the message l
 
   assert.ok(chunks.length > 1);
   assert.ok(chunks.every((chunk) => chunk.length <= SPEECH_CHAT_MAX_MESSAGE_LENGTH));
+  assert.ok(chunks.slice(0, -1).every((chunk) => chunk.endsWith(".")));
   assert.equal(chunks.join(" "), text.trim());
+});
+
+test("speech chunks prefer sentence endings over later clause boundaries", () => {
+  const text = `${"a".repeat(20)}. ${"b".repeat(5)}, ${"c".repeat(20)}`;
+  const chunks = splitSpeechText(text, 32);
+
+  assert.equal(chunks[0], `${"a".repeat(20)}.`);
+  assert.equal(chunks.join(" "), text);
+});
+
+test("speech chunks use a comma when no sentence ending is near the limit", () => {
+  const text = `${"a".repeat(14)}, ${"b".repeat(20)}`;
+  const chunks = splitSpeechText(text, 24);
+
+  assert.equal(chunks[0], `${"a".repeat(14)},`);
+  assert.equal(chunks.join(" "), text);
 });
 
 test("speech chunks do not split a surrogate pair", () => {
@@ -80,6 +97,16 @@ test("stable long speech is sent while listening continues with the remaining te
   assert.equal(chunk.sourceText, "a".repeat(20));
   assert.equal(chunk.sourceText.length <= 20, true);
   assert.equal(buffer.finalize()?.sourceText, "a".repeat(10));
+});
+
+test("stable speech is sent as soon as it reaches the message limit", () => {
+  const buffer = createSpeechTranscriptBuffer("speaker-1");
+  buffer.update("item-1", "a".repeat(20), true);
+
+  const [chunk] = buffer.takeFinalizedChunks(20);
+
+  assert.equal(chunk.sourceText, "a".repeat(20));
+  assert.deepEqual(buffer.finalize(), null);
 });
 
 test("remaining text is split into individually bounded messages after silence", () => {
