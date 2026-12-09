@@ -350,7 +350,11 @@ const documentErrorMessages: Record<string, string> = {
   CLAMAV_SCAN_FAILED: "Không thể kiểm tra an toàn tệp; tệp không được xử lý.",
   NO_TEXT: "Không tìm thấy văn bản có thể trích xuất trong tệp.",
   DOCUMENT_PARSE_FAILED: "Không thể trích xuất văn bản từ tệp.",
-  DOCUMENT_TRANSLATION_LIMIT: "Tệp có quá nhiều nội dung hoặc ô văn bản vượt giới hạn dịch."
+  DOCUMENT_TRANSLATION_LIMIT: "Tệp có quá nhiều nội dung hoặc ô văn bản vượt giới hạn dịch.",
+  DOCUMENT_TRANSLATION_FAILED: "Dịch tài liệu thất bại do lỗi xử lý hoặc dịch vụ dịch.",
+  DOCUMENT_FAILED: "Không thể xử lý tệp. Hãy thử lại hoặc chuyển sang PDF/DOCX khác.",
+  FILE_TOO_LARGE: "Tệp vượt quá dung lượng cho phép.",
+  FILE_VALIDATION_FAILED: "Tệp tải lên không hợp lệ."
 };
 function App() {
   const [user, setUser] = useState<User | null>(null);

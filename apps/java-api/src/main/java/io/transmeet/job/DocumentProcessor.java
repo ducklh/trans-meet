@@ -148,9 +148,20 @@ public class DocumentProcessor {
             String responseBody = exception.getResponseBodyAsString();
             if (status == 413) throw new DocumentFailure("DOCUMENT_TRANSLATION_LIMIT");
             if (status == 503) throw new DocumentFailure("PROVIDER_NOT_CONFIGURED");
-            if (responseBody != null && responseBody.contains("NO_TEXT")) throw new DocumentFailure("NO_TEXT");
+            if (responseBody != null) {
+                String detail = responseBody.toLowerCase();
+                if (detail.contains("no_text") || detail.contains("no text")) throw new DocumentFailure("NO_TEXT");
+                if (detail.contains("document_translation_limit")) throw new DocumentFailure("DOCUMENT_TRANSLATION_LIMIT");
+                if (detail.contains("provider_not_configured")) throw new DocumentFailure("PROVIDER_NOT_CONFIGURED");
+            }
+            org.slf4j.LoggerFactory.getLogger(DocumentProcessor.class).warn(
+                    "Document translator rejected job {} with status {}: {}",
+                    job.id, status, responseBody);
             throw new DocumentFailure("DOCUMENT_PARSE_FAILED");
         } catch (org.springframework.web.client.HttpServerErrorException exception) {
+            org.slf4j.LoggerFactory.getLogger(DocumentProcessor.class).warn(
+                    "Document translator failed job {} with status {}: {}",
+                    job.id, exception.getStatusCode().value(), exception.getResponseBodyAsString());
             throw new DocumentFailure("DOCUMENT_TRANSLATION_FAILED");
         } catch (org.springframework.web.client.ResourceAccessException exception) {
             throw new DocumentFailure("DOCUMENT_FAILED");
