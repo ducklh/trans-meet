@@ -8,7 +8,7 @@ COPY packages/translation-provider/package.json ./packages/translation-provider/
 COPY apps/agent/package.json ./apps/agent/package.json
 COPY apps/parser/package.json ./apps/parser/package.json
 COPY apps/web/package.json ./apps/web/package.json
-RUN --mount=type=cache,target=/root/.npm npm ci --no-audit --no-fund --maxsockets=1
+RUN --mount=type=cache,target=/root/.npm npm ci --no-audit --no-fund --maxsockets=8
 COPY packages/shared ./packages/shared
 COPY packages/translation-provider ./packages/translation-provider
 COPY apps/agent/tsconfig.json ./apps/agent/tsconfig.json
