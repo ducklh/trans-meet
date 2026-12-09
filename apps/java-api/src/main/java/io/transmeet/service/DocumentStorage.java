@@ -53,6 +53,7 @@ public class DocumentStorage {
             "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
     public static final String DOCX_MIME =
             "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
+    public static final String PDF_MIME = "application/pdf";
 
     private static final DateTimeFormatter AWS_DATE = DateTimeFormatter.ofPattern("yyyyMMdd'T'HHmmss'Z'")
             .withZone(ZoneOffset.UTC);

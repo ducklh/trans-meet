@@ -31,7 +31,7 @@ import org.springframework.web.bind.annotation.RestController;
 
 @org.springframework.stereotype.Service
 public class DocumentApplicationService {
-    private static final String PDF_MIME = "application/pdf";
+    private static final String PDF_MIME = DocumentStorage.PDF_MIME;
     private static final String XLSX_MIME = DocumentStorage.XLSX_MIME;
     private static final String DOCX_MIME = DocumentStorage.DOCX_MIME;
     private final AuthService auth;
@@ -145,8 +145,10 @@ public class DocumentApplicationService {
         DocumentJobEntity job = jobs.findByIdAndUserIdAndDeletedAtIsNull(id, user.id)
                 .filter(value -> value.status.equals("COMPLETED") && value.resultKey != null)
                 .orElseThrow(DocumentApplicationService::notFound);
-        String extension = job.mimeType.equals(XLSX_MIME) ? "xlsx" : "docx";
-        String contentType = job.mimeType.equals(XLSX_MIME) ? XLSX_MIME : DOCX_MIME;
+        String extension = job.mimeType.equals(XLSX_MIME) ? "xlsx"
+                : job.mimeType.equals(PDF_MIME) ? "pdf" : "docx";
+        String contentType = job.mimeType.equals(XLSX_MIME) ? XLSX_MIME
+                : job.mimeType.equals(PDF_MIME) ? PDF_MIME : DOCX_MIME;
         return new DocumentResultResponse(storage.presignedDownload(
                 job.resultKey, "translated-" + job.id + "." + extension, contentType), 120);
     }

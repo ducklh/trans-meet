@@ -59,12 +59,15 @@ services:
       default: {}
       admin_proxy_internal:
         ipv4_address: 172.29.250.2
+      parser_internal: {}
     depends_on:
       postgres:
         condition: service_healthy
       redis:
         condition: service_healthy
       minio:
+        condition: service_healthy
+      python-document-translator:
         condition: service_healthy
     healthcheck:
       test: ["CMD", "curl", "--fail", "--silent", "http://127.0.0.1:4000/health/ready"]
@@ -114,6 +117,37 @@ services:
     cpus: 1.0
     healthcheck:
       test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:4100/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 10s
+      timeout: 3s
+      retries: 10
+    restart: unless-stopped
+
+  python-document-translator:
+    build:
+      context: .
+      dockerfile: apps/python-document-translator/Dockerfile
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      INTERNAL_API_TOKEN: ${INTERNAL_API_TOKEN:-local-only-change-before-deploy}
+      GOOGLE_APPS_SCRIPT_URL: ${GOOGLE_APPS_SCRIPT_URL:-}
+      GOOGLE_APPS_SCRIPT_TOKEN: ${GOOGLE_APPS_SCRIPT_TOKEN:-}
+    networks:
+      parser_internal:
+        aliases:
+          - python-document-translator
+    read_only: true
+    tmpfs:
+      - /tmp:rw,size=64m
+    cap_drop: ["ALL"]
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 128
+    mem_limit: 1g
+    cpus: 2.0
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:4200/health', timeout=3)"]
       interval: 10s
       timeout: 3s
       retries: 10

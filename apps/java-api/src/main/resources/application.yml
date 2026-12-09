@@ -68,6 +68,7 @@ transmeet:
     agent-name: ${LIVEKIT_AGENT_NAME:transmeet-captions}
   documents:
     parser-url: ${PARSER_URL:http://document-parser:4100}
+    translator-url: ${DOCUMENT_TRANSLATOR_URL:http://python-document-translator:4200}
     clamav-host: ${CLAMAV_HOST:clamav}
     clamav-port: ${CLAMAV_PORT:3310}
     queue-concurrency: ${DOCUMENT_QUEUE_CONCURRENCY:2}

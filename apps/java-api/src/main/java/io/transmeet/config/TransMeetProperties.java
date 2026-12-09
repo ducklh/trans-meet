@@ -22,7 +22,13 @@ public record TransMeetProperties(
 ) {
     public record Minio(String endpoint, String publicEndpoint, String accessKey, String secretKey, String bucket) {}
     public record LiveKit(String internalUrl, String publicUrl, String apiKey, String apiSecret, String agentName) {}
-    public record Documents(String parserUrl, String clamavHost, int clamavPort, int queueConcurrency) {}
+    public record Documents(
+            String parserUrl,
+            String translatorUrl,
+            String clamavHost,
+            int clamavPort,
+            int queueConcurrency
+    ) {}
     public record Translation(
             String provider, String glossary, String geminiApiKey, String geminiModel,
             String googleApiKey, String googleModel, String googleAppsScriptUrl,
