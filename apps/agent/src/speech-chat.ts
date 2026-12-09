@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 
 export const SPEECH_CHAT_IDLE_TIMEOUT_MS = 2000;
 export const SPEECH_CHAT_MAX_MESSAGE_LENGTH = 2000;
+export const SPEECH_CHAT_STREAM_CHUNK_LENGTH = 250;
 
 export interface SpeechTranscriptEvent {
   type: "speech-transcript";
@@ -28,7 +29,10 @@ export interface FinalizedSpeechMessage {
   sourceText: string;
 }
 
-function splitSpeechTextAtLimit(text: string, maxLength: number): { chunk: string; remainder: string } {
+function splitSpeechTextAtLimit(
+  text: string,
+  maxLength: number
+): { chunk: string; remainder: string; consumedLength: number } {
   const lowerBound = Math.floor(maxLength * 0.6);
   let splitAt = -1;
 
@@ -63,9 +67,11 @@ function splitSpeechTextAtLimit(text: string, maxLength: number): { chunk: strin
     }
   }
 
+  const remainder = text.slice(splitAt);
   return {
     chunk: text.slice(0, splitAt).trim(),
-    remainder: text.slice(splitAt).trim()
+    remainder: remainder.trim(),
+    consumedLength: text.length - remainder.trimStart().length
   };
 }
 
@@ -118,14 +124,31 @@ export function createSpeechTranscriptBuffer(
   speakerId: string,
   audioSource: "microphone" | "system_audio" = "microphone"
 ) {
+  type TranscriptSegment = {
+    text: string;
+    isFinal: boolean;
+    committedLength: number;
+    stableText: string;
+  };
+
   let utteranceId: string | null = null;
   let revision = 0;
   let anonymousItemNumber = 0;
   let currentAnonymousItem: string | null = null;
   let previousAnonymousItemWasFinal = false;
-  const segments = new Map<string, { text: string; isFinal: boolean }>();
+  const segments = new Map<string, TranscriptSegment>();
 
   const sourceText = () => [...segments.values()].map(({ text }) => text).filter(Boolean).join(" ");
+  const createTranscriptEvent = (isFinal: boolean): SpeechTranscriptEvent => ({
+    type: "speech-transcript",
+    speakerId,
+    audioSource,
+    utteranceId: utteranceId!,
+    revision: ++revision,
+    sourceText: sourceText(),
+    isFinal,
+    createdAt: new Date().toISOString()
+  });
 
   return {
     update(itemId: string | null, transcript: string, isFinal: boolean): SpeechTranscriptEvent {
@@ -154,18 +177,55 @@ export function createSpeechTranscriptBuffer(
         previousAnonymousItemWasFinal = isFinal;
       }
 
-      segments.set(segmentId, { text: transcript.trim(), isFinal });
-      revision += 1;
-      return {
-        type: "speech-transcript",
-        speakerId,
-        audioSource,
-        utteranceId,
-        revision,
-        sourceText: sourceText(),
+      const previous = segments.get(segmentId);
+      const normalizedTranscript = transcript.trim();
+      const committedLength = previous?.committedLength ?? 0;
+      const text = normalizedTranscript.slice(committedLength).trim();
+      let stableLength = 0;
+      while (
+        previous &&
+        stableLength < previous.text.length &&
+        stableLength < text.length &&
+        previous.text[stableLength] === text[stableLength]
+      ) {
+        stableLength += 1;
+      }
+
+      segments.set(segmentId, {
+        text,
         isFinal,
-        createdAt: new Date().toISOString()
-      };
+        committedLength,
+        stableText: text.slice(0, stableLength)
+      });
+      return createTranscriptEvent(isFinal);
+    },
+    takePartialChunks(
+      itemId: string | null,
+      maxLength = SPEECH_CHAT_STREAM_CHUNK_LENGTH
+    ): { chunks: FinalizedSpeechMessage[]; transcript: SpeechTranscriptEvent | null } {
+      if (!Number.isInteger(maxLength) || maxLength < 1) {
+        throw new Error("Speech message maximum length must be a positive integer.");
+      }
+
+      const segmentId = itemId ? `provider:${itemId}` : currentAnonymousItem;
+      const segment = segmentId ? segments.get(segmentId) : undefined;
+      if (!segment || segment.isFinal) return { chunks: [], transcript: null };
+
+      const chunks: FinalizedSpeechMessage[] = [];
+      while (segment.stableText.length >= maxLength) {
+        const split = splitSpeechTextAtLimit(segment.stableText, maxLength);
+        if (!split.chunk) throw new Error("Unable to split speech text within the maximum message length.");
+        const remainingText = segment.text.slice(split.consumedLength).trim();
+        if (!remainingText) break;
+        chunks.push({ utteranceId: randomUUID(), sourceText: split.chunk });
+        segment.committedLength += split.consumedLength;
+        segment.text = remainingText;
+        segment.stableText = segment.stableText.slice(split.consumedLength).trim();
+      }
+
+      return chunks.length > 0
+        ? { chunks, transcript: createTranscriptEvent(false) }
+        : { chunks, transcript: null };
     },
     takeFinalizedChunks(maxLength = SPEECH_CHAT_MAX_MESSAGE_LENGTH): FinalizedSpeechMessage[] {
       if (!Number.isInteger(maxLength) || maxLength < 1) {
@@ -174,7 +234,7 @@ export function createSpeechTranscriptBuffer(
 
       const chunks: FinalizedSpeechMessage[] = [];
       while (true) {
-        const stableSegments: Array<[string, { text: string; isFinal: boolean }]> = [];
+        const stableSegments: Array<[string, TranscriptSegment]> = [];
         for (const entry of segments) {
           if (!entry[1].isFinal) break;
           stableSegments.push(entry);
@@ -188,7 +248,10 @@ export function createSpeechTranscriptBuffer(
 
         const firstSegmentId = stableSegments[0]?.[0];
         if (firstSegmentId && remainder) {
-          segments.set(firstSegmentId, { text: remainder, isFinal: true });
+          const firstSegment = segments.get(firstSegmentId);
+          if (firstSegment) {
+            segments.set(firstSegmentId, { ...firstSegment, text: remainder, stableText: remainder });
+          }
           for (const [segmentId] of stableSegments.slice(1)) segments.delete(segmentId);
         } else {
           for (const [segmentId] of stableSegments) segments.delete(segmentId);

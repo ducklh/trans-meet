@@ -53,6 +53,30 @@ test("a provider item ID arriving after an anonymous partial does not duplicate 
   assert.equal(buffer.finalize()?.sourceText, "Xin chào");
 });
 
+test("stable partial speech is sent while later transcript updates continue without duplicates", () => {
+  const buffer = createSpeechTranscriptBuffer("speaker-1");
+  const firstTranscript = "Câu một đã xong. Câu hai đã xong. Câu ba đã xong. Câu bốn đã xong.";
+  const expandedTranscript = `${firstTranscript} Câu năm đã xong.`;
+  buffer.update("item-1", firstTranscript, false);
+  assert.deepEqual(buffer.takePartialChunks("item-1", 40).chunks, []);
+
+  buffer.update("item-1", expandedTranscript, false);
+  const firstFlush = buffer.takePartialChunks("item-1", 40);
+
+  assert.deepEqual(firstFlush.chunks.map(({ sourceText }) => sourceText), [
+    "Câu một đã xong. Câu hai đã xong."
+  ]);
+  assert.equal(firstFlush.transcript?.sourceText, "Câu ba đã xong. Câu bốn đã xong. Câu năm đã xong.");
+
+  buffer.update("item-1", `${expandedTranscript} Câu sáu đã xong.`, false);
+  const secondFlush = buffer.takePartialChunks("item-1", 40);
+
+  assert.deepEqual(secondFlush.chunks.map(({ sourceText }) => sourceText), [
+    "Câu ba đã xong. Câu bốn đã xong."
+  ]);
+  assert.equal(secondFlush.transcript?.sourceText, "Câu năm đã xong. Câu sáu đã xong.");
+});
+
 test("long speech is split at natural boundaries without exceeding the message limit", () => {
   const text = `${"Câu nói dài. ".repeat(170)}kết thúc.`;
   const chunks = splitSpeechText(text);

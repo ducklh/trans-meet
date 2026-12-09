@@ -22,6 +22,7 @@ import { ReadableStream as NodeReadableStream } from "node:stream/web";
 import { Redis } from "ioredis";
 import {
   SPEECH_CHAT_MAX_MESSAGE_LENGTH,
+  SPEECH_CHAT_STREAM_CHUNK_LENGTH,
   createSpeechSilenceDebouncer,
   createSpeechTranscriptBuffer,
   getGeminiSttLanguage,
@@ -253,7 +254,11 @@ async function startSpeakerSession(
   session.on(AgentSessionEventTypes.UserInputTranscribed, (event) => {
     const transcript = event.transcript.trim();
     if (!transcript) return;
-    const transcriptEvent = transcriptBuffer.update(event.itemId, transcript, event.isFinal);
+    let transcriptEvent = transcriptBuffer.update(event.itemId, transcript, event.isFinal);
+    const partial = event.isFinal
+      ? null
+      : transcriptBuffer.takePartialChunks(event.itemId, SPEECH_CHAT_STREAM_CHUNK_LENGTH);
+    if (partial?.transcript) transcriptEvent = partial.transcript;
     const publish = transcriptPublishQueue.then(() =>
       publishSpeechTranscript(roomId, livekitIdentity, audioSource, transcriptEvent)
     );
@@ -264,6 +269,8 @@ async function startSpeakerSession(
       for (const message of transcriptBuffer.takeFinalizedChunks(SPEECH_CHAT_MAX_MESSAGE_LENGTH)) {
         queueSpeechMessage(message);
       }
+    } else if (partial) {
+      for (const message of partial.chunks) queueSpeechMessage(message);
     }
     silenceDebouncer.reset();
   });
