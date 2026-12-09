@@ -9,3 +9,5 @@ node_modules/
 coverage/
 *.log
 uploads/
+__pycache__/
+*.py[cod]
