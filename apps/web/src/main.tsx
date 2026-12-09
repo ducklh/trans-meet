@@ -2124,7 +2124,9 @@ function App() {
                     </div>
                   </article>;
                   })}
-                  {roomSpeechTranscripts.map((transcript) =>
+                  {roomSpeechTranscripts
+                    .filter((transcript) => transcript.status === "translating")
+                    .map((transcript) =>
                     <article
                       className={`room-chat-message speech-draft${transcript.speakerId === user.id ? " own" : ""}`}
                       key={`speech-${transcript.utteranceId}`}
@@ -2144,7 +2146,29 @@ function App() {
                       </div>
                       {transcript.status === "translating" && <div className="room-chat-translation-state" role="status">Đang dịch…</div>}
                     </article>
-                  )}
+                    )}
+                  {roomSpeechTranscripts
+                    .filter((transcript) => transcript.status === "recognizing")
+                    .map((transcript) =>
+                    <article
+                      className={`room-chat-message speech-draft${transcript.speakerId === user.id ? " own" : ""}`}
+                      key={`speech-${transcript.utteranceId}`}
+                      aria-label="Tin nhắn đang được nhận dạng"
+                    >
+                      <div className="room-chat-message-meta">
+                        <strong>{transcript.speakerId === user.id ? "Bạn" : `Thành viên ${transcript.speakerId.slice(0, 8)}`}</strong>
+                        <time dateTime={transcript.createdAt}>{new Date(transcript.createdAt).toLocaleTimeString("vi-VN", { hour: "2-digit", minute: "2-digit" })}</time>
+                      </div>
+                      <div className="room-chat-copy original">
+                        <small>
+                          {transcript.audioSource === "system_audio" ? "Âm thanh hệ thống" : "Micro"}
+                          {" · "}
+                          đang nghe
+                        </small>
+                        <p>{formatChatTextForDisplay(transcript.sourceText)}</p>
+                      </div>
+                    </article>
+                    )}
                 </>}
             </div>
             <form className="room-chat-compose" onSubmit={(event) => { event.preventDefault(); void sendRoomChat(); }}>
