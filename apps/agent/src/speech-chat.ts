@@ -44,7 +44,23 @@ function splitSpeechTextAtLimit(
   }
   if (splitAt < 0) {
     for (let index = maxLength - 1; index >= lowerBound; index -= 1) {
+      if ("。！？".includes(text[index])) {
+        splitAt = index + 1;
+        break;
+      }
+    }
+  }
+  if (splitAt < 0) {
+    for (let index = maxLength - 1; index >= lowerBound; index -= 1) {
       if (text[index] === "," && /\s/.test(text[index + 1] ?? "")) {
+        splitAt = index + 1;
+        break;
+      }
+    }
+  }
+  if (splitAt < 0) {
+    for (let index = maxLength - 1; index >= lowerBound; index -= 1) {
+      if ("，、".includes(text[index])) {
         splitAt = index + 1;
         break;
       }
@@ -71,7 +87,7 @@ function splitSpeechTextAtLimit(
   return {
     chunk: text.slice(0, splitAt).trim(),
     remainder: remainder.trim(),
-    consumedLength: text.length - remainder.trimStart().length
+    consumedLength: splitAt
   };
 }
 
@@ -128,7 +144,6 @@ export function createSpeechTranscriptBuffer(
     text: string;
     isFinal: boolean;
     committedLength: number;
-    stableText: string;
   };
 
   let utteranceId: string | null = null;
@@ -181,21 +196,11 @@ export function createSpeechTranscriptBuffer(
       const normalizedTranscript = transcript.trim();
       const committedLength = previous?.committedLength ?? 0;
       const text = normalizedTranscript.slice(committedLength).trim();
-      let stableLength = 0;
-      while (
-        previous &&
-        stableLength < previous.text.length &&
-        stableLength < text.length &&
-        previous.text[stableLength] === text[stableLength]
-      ) {
-        stableLength += 1;
-      }
 
       segments.set(segmentId, {
         text,
         isFinal,
-        committedLength,
-        stableText: text.slice(0, stableLength)
+        committedLength
       });
       return createTranscriptEvent(isFinal);
     },
@@ -212,15 +217,13 @@ export function createSpeechTranscriptBuffer(
       if (!segment || segment.isFinal) return { chunks: [], transcript: null };
 
       const chunks: FinalizedSpeechMessage[] = [];
-      while (segment.stableText.length >= maxLength) {
-        const split = splitSpeechTextAtLimit(segment.stableText, maxLength);
+      while (segment.text.length >= maxLength) {
+        const split = splitSpeechTextAtLimit(segment.text, maxLength);
         if (!split.chunk) throw new Error("Unable to split speech text within the maximum message length.");
-        const remainingText = segment.text.slice(split.consumedLength).trim();
-        if (!remainingText) break;
         chunks.push({ utteranceId: randomUUID(), sourceText: split.chunk });
         segment.committedLength += split.consumedLength;
-        segment.text = remainingText;
-        segment.stableText = segment.stableText.slice(split.consumedLength).trim();
+        segment.text = split.remainder;
+        if (!segment.text) break;
       }
 
       return chunks.length > 0
@@ -250,7 +253,7 @@ export function createSpeechTranscriptBuffer(
         if (firstSegmentId && remainder) {
           const firstSegment = segments.get(firstSegmentId);
           if (firstSegment) {
-            segments.set(firstSegmentId, { ...firstSegment, text: remainder, stableText: remainder });
+            segments.set(firstSegmentId, { ...firstSegment, text: remainder });
           }
           for (const [segmentId] of stableSegments.slice(1)) segments.delete(segmentId);
         } else {

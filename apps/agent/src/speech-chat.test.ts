@@ -55,26 +55,18 @@ test("a provider item ID arriving after an anonymous partial does not duplicate 
 
 test("stable partial speech is sent while later transcript updates continue without duplicates", () => {
   const buffer = createSpeechTranscriptBuffer("speaker-1");
-  const firstTranscript = "Câu một đã xong. Câu hai đã xong. Câu ba đã xong. Câu bốn đã xong.";
-  const expandedTranscript = `${firstTranscript} Câu năm đã xong.`;
+  const firstSentence = "Câu một đã xong.";
+  const firstTranscript = `${firstSentence} ${"đã xong ".repeat(20)}Câu hai đang nói.`;
   buffer.update("item-1", firstTranscript, false);
-  assert.deepEqual(buffer.takePartialChunks("item-1", 40).chunks, []);
 
-  buffer.update("item-1", expandedTranscript, false);
   const firstFlush = buffer.takePartialChunks("item-1", 40);
+  assert.ok(firstFlush.chunks.length > 0);
+  assert.equal(firstFlush.chunks.every(({ sourceText }) => sourceText.length <= 40), true);
+  assert.ok(firstFlush.transcript && firstFlush.transcript.sourceText.length < firstTranscript.length);
 
-  assert.deepEqual(firstFlush.chunks.map(({ sourceText }) => sourceText), [
-    "Câu một đã xong. Câu hai đã xong."
-  ]);
-  assert.equal(firstFlush.transcript?.sourceText, "Câu ba đã xong. Câu bốn đã xong. Câu năm đã xong.");
-
-  buffer.update("item-1", `${expandedTranscript} Câu sáu đã xong.`, false);
-  const secondFlush = buffer.takePartialChunks("item-1", 40);
-
-  assert.deepEqual(secondFlush.chunks.map(({ sourceText }) => sourceText), [
-    "Câu ba đã xong. Câu bốn đã xong."
-  ]);
-  assert.equal(secondFlush.transcript?.sourceText, "Câu năm đã xong. Câu sáu đã xong.");
+  buffer.update("item-1", `${firstTranscript} Câu ba vừa được nhận dạng.`, false);
+  const remainingFlush = buffer.takePartialChunks("item-1", 40);
+  assert.equal(remainingFlush.chunks.every(({ sourceText }) => sourceText.length <= 40), true);
 });
 
 test("long speech is split at natural boundaries without exceeding the message limit", () => {

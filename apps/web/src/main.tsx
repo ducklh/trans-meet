@@ -431,6 +431,7 @@ function App() {
   const [accountPassword, setAccountPassword] = useState("");
   const pollRef = useRef<number | undefined>(undefined);
   const roomChatFeedRef = useRef<HTMLDivElement | null>(null);
+  const chatUserScrolledUpRef = useRef(false);
   const chatPrependPositionRef = useRef<{ scrollHeight: number; scrollTop: number } | null>(null);
   const chatComposerRef = useRef<HTMLTextAreaElement | null>(null);
   const systemAudioCaptureRef = useRef<SystemAudioCaptureHandle | null>(null);
@@ -809,7 +810,9 @@ function App() {
       chatPrependPositionRef.current = null;
       return;
     }
-    feed.scrollTo({ top: feed.scrollHeight, behavior: "smooth" });
+    if (!chatUserScrolledUpRef.current) {
+      feed.scrollTo({ top: feed.scrollHeight, behavior: "smooth" });
+    }
   }, [roomChat, roomSpeechTranscripts]);
 
   useEffect(() => {
@@ -2046,7 +2049,15 @@ function App() {
                 {roomChatStatus === "disconnected" && <button type="button" className="text-button room-chat-retry" onClick={() => setChatReconnectAttempt((attempt) => attempt + 1)}>Thử lại</button>}
               </span>
             </header>
-            <div className="room-chat-feed" aria-live="polite" ref={roomChatFeedRef}>
+            <div
+              className="room-chat-feed"
+              aria-live="polite"
+              ref={roomChatFeedRef}
+              onScroll={(event) => {
+                const feed = event.currentTarget;
+                chatUserScrolledUpRef.current = feed.scrollHeight - feed.scrollTop - feed.clientHeight > 80;
+              }}
+            >
               {roomChat.length === 0 && roomSpeechTranscripts.length === 0
                 ? <div className="room-chat-empty">
                   <span className="room-chat-empty-icon" aria-hidden="true">⌁</span>
