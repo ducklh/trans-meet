@@ -145,10 +145,9 @@ public class DocumentApplicationService {
         DocumentJobEntity job = jobs.findByIdAndUserIdAndDeletedAtIsNull(id, user.id)
                 .filter(value -> value.status.equals("COMPLETED") && value.resultKey != null)
                 .orElseThrow(DocumentApplicationService::notFound);
-        String extension = job.mimeType.equals(XLSX_MIME) ? "xlsx"
-                : job.mimeType.equals(PDF_MIME) ? "pdf" : "docx";
+        String extension = job.mimeType.equals(XLSX_MIME) ? "xlsx" : "docx";
         String contentType = job.mimeType.equals(XLSX_MIME) ? XLSX_MIME
-                : job.mimeType.equals(PDF_MIME) ? PDF_MIME : DOCX_MIME;
+                : DOCX_MIME;
         return new DocumentResultResponse(storage.presignedDownload(
                 job.resultKey, "translated-" + job.id + "." + extension, contentType), 120);
     }

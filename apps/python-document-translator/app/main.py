@@ -68,10 +68,13 @@ def translate_text(text: str, source_language: Optional[str], target_language: s
 
 def translate_docx(source: bytes, source_language: Optional[str], target_language: str) -> bytes:
     document = Document(io.BytesIO(source))
+    found_text = False
 
     def translate_paragraph(paragraph):
+        nonlocal found_text
         for run in paragraph.runs:
             if run.text.strip():
+                found_text = True
                 run.text = translate_text(run.text, source_language, target_language)
 
     def translate_container(container):
@@ -86,6 +89,8 @@ def translate_docx(source: bytes, source_language: Optional[str], target_languag
     for section in document.sections:
         translate_container(section.header)
         translate_container(section.footer)
+    if not found_text:
+        raise HTTPException(status_code=400, detail="NO_TEXT")
 
     output = io.BytesIO()
     document.save(output)
@@ -95,12 +100,16 @@ def translate_docx(source: bytes, source_language: Optional[str], target_languag
 def translate_xlsx(source: bytes, source_language: Optional[str], target_language: str) -> bytes:
     workbook = load_workbook(io.BytesIO(source), data_only=False)
     translated_cells = 0
+    found_text = False
 
     for sheet in workbook.worksheets:
         for row in sheet.iter_rows():
             for cell in row:
                 if not isinstance(cell.value, str) or not cell.value.strip():
                     continue
+                if cell.data_type == "f" or cell.value.startswith("="):
+                    continue
+                found_text = True
                 translated_cells += 1
                 if translated_cells > MAX_CELLS:
                     raise HTTPException(status_code=413, detail="DOCUMENT_TRANSLATION_LIMIT")
@@ -108,9 +117,13 @@ def translate_xlsx(source: bytes, source_language: Optional[str], target_languag
                     raise HTTPException(status_code=413, detail="DOCUMENT_TRANSLATION_LIMIT")
                 leading = len(cell.value) - len(cell.value.lstrip())
                 trailing = len(cell.value) - len(cell.value.rstrip())
-                core = cell.value[leading: len(cell.value) - trailing if trailing else None]
+                core_end = len(cell.value) - trailing if trailing else len(cell.value)
+                core = cell.value[leading:core_end]
                 translated = translate_text(core, source_language, target_language)
-                cell.value = cell.value[:leading] + translated + cell.value[len(cell.value) - trailing:] if trailing else cell.value[:leading] + translated
+                cell.value = cell.value[:leading] + translated + (cell.value[core_end:] if trailing else "")
+
+    if not found_text:
+        raise HTTPException(status_code=400, detail="NO_TEXT")
 
     output = io.BytesIO()
     workbook.save(output)
@@ -122,9 +135,12 @@ def translate_pdf(source: bytes, source_language: Optional[str], target_language
     if document.page_count > 200:
         raise HTTPException(status_code=413, detail="PDF page limit exceeded")
 
+    output_document = Document()
+    found_text = False
+
     for page in document:
         blocks = page.get_text("dict", sort=True).get("blocks", [])
-        replacements = []
+        page_text = []
         for block in blocks:
             if block.get("type") != 0:
                 continue
@@ -137,34 +153,21 @@ def translate_pdf(source: bytes, source_language: Optional[str], target_language
                 continue
             if len(original) > 8000:
                 raise HTTPException(status_code=413, detail="DOCUMENT_TRANSLATION_LIMIT")
-            rect = fitz.Rect(
-                min(span["bbox"][0] for span in spans),
-                min(span["bbox"][1] for span in spans),
-                max(span["bbox"][2] for span in spans),
-                max(span["bbox"][3] for span in spans),
-            )
             translated = translate_text(original, source_language, target_language)
-            replacements.append((rect, translated))
+            found_text = True
+            page_text.append(translated)
 
-        for rect, translated in replacements:
-            page.add_redact_annot(rect, fill=(1, 1, 1))
-        page.apply_redactions()
+        if page_text:
+            if len(output_document.paragraphs) > 0:
+                output_document.add_page_break()
+            for text in page_text:
+                output_document.add_paragraph(text)
 
-        for rect, translated in replacements:
-            font_size = max(6.0, min(11.0, rect.height * 0.75))
-            page.insert_textbox(
-                rect,
-                translated,
-                fontname="helv",
-                fontsize=font_size,
-                color=(0, 0, 0),
-                align=0,
-                overlay=True,
-            )
-
-    output = io.BytesIO()
-    document.save(output, garbage=4, deflate=True)
     document.close()
+    if not found_text:
+        raise HTTPException(status_code=400, detail="NO_TEXT")
+    output = io.BytesIO()
+    output_document.save(output)
     return output.getvalue()
 
 
@@ -202,8 +205,8 @@ def translate(
         if not body.filename.lower().endswith(".pdf"):
             raise HTTPException(status_code=400, detail="Invalid PDF filename")
         output = translate_pdf(source, body.sourceLanguage, body.targetLanguage)
-        filename = f"translated-{body.filename}"
-        output_mime = body.mimeType
+        filename = f"translated-{body.filename[:-4]}.docx"
+        output_mime = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
     else:
         raise HTTPException(status_code=400, detail="Unsupported document")
 

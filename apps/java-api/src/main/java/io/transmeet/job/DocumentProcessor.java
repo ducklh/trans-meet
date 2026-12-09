@@ -93,10 +93,10 @@ public class DocumentProcessor {
             transition(job.id, "SCANNING", "EXTRACTING", 20);
             transition(job.id, "EXTRACTING", "TRANSLATING", 25);
             byte[] result = translateDocument(job, data);
-            String extension = job.mimeType.equals(DocumentStorage.XLSX_MIME)
-                    ? "xlsx"
-                    : job.mimeType.equals("application/pdf") ? "pdf" : "docx";
-            String resultMime = job.mimeType;
+            String extension = job.mimeType.equals(DocumentStorage.XLSX_MIME) ? "xlsx" : "docx";
+            String resultMime = job.mimeType.equals(DocumentStorage.XLSX_MIME)
+                    ? DocumentStorage.XLSX_MIME
+                    : DocumentStorage.DOCX_MIME;
             DocumentJobEntity current = jobs.findById(id).orElse(null);
             if (current == null || current.deletedAt != null || !current.status.equals("TRANSLATING")) return;
             String resultKey = "private/" + job.userId + "/" + job.id + "/result-" + UUID.randomUUID() + "." + extension;
@@ -144,8 +144,11 @@ public class DocumentProcessor {
             updateProgress(job.id, 90);
             return java.util.Base64.getDecoder().decode(value);
         } catch (org.springframework.web.client.HttpClientErrorException exception) {
-            if (exception.getStatusCode().value() == 413) throw new DocumentFailure("DOCUMENT_TRANSLATION_LIMIT");
-            if (exception.getStatusCode().value() == 503) throw new DocumentFailure("PROVIDER_NOT_CONFIGURED");
+            int status = exception.getStatusCode().value();
+            String responseBody = exception.getResponseBodyAsString();
+            if (status == 413) throw new DocumentFailure("DOCUMENT_TRANSLATION_LIMIT");
+            if (status == 503) throw new DocumentFailure("PROVIDER_NOT_CONFIGURED");
+            if (responseBody != null && responseBody.contains("NO_TEXT")) throw new DocumentFailure("NO_TEXT");
             throw new DocumentFailure("DOCUMENT_PARSE_FAILED");
         } catch (org.springframework.web.client.HttpServerErrorException exception) {
             throw new DocumentFailure("DOCUMENT_TRANSLATION_FAILED");
