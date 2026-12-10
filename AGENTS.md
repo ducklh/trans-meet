@@ -10,31 +10,30 @@ For documentation-only changes, update the map only if its guidance or system fa
 
 ## Repository map
 
-- The root is an npm-workspaces monorepo. The canonical scripts are in [package.json](./package.json).
+- The root is a transitional npm-workspaces monorepo. The canonical scripts are in [package.json](./package.json). The backend targets Java 17 / Spring Boot; React web/admin remain until the Thymeleaf phase. Browser speech capture streams consented PCM to the Java API; the separate LiveKit TypeScript speech agent and document parser/translator services have been removed.
 - **Web meeting and user UI:** [apps/web/src/main.tsx](./apps/web/src/main.tsx), styles in [apps/web/src/style.css](./apps/web/src/style.css). The Vite dev server proxies `/api` to the API on port 4000; see [apps/web/vite.config.ts](./apps/web/vite.config.ts). Keep meeting-room chat/media UI isolated from workspace homepage changes.
 - **Admin UI:** [apps/admin/src/main.tsx](./apps/admin/src/main.tsx), styles in [apps/admin/src/style.css](./apps/admin/src/style.css). It uses the same `/api/v1` API, with admin-specific routes.
-- **Java API (current backend):** controllers under [apps/java-api/src/main/java/io/transmeet/controller](./apps/java-api/src/main/java/io/transmeet/controller), business operations under `service/`, DTOs in `dto/ApiDtos.java`, persistence entities/repositories under `entity/` and `repository/`. Security and WebSocket setup live in `SecurityConfiguration.java`, `SecurityIpPolicyFilter.java`, and `RoomWebSocketConfiguration.java`.
-- **Database:** PostgreSQL schema changes use Flyway migrations in [apps/java-api/src/main/resources/db/migration](./apps/java-api/src/main/resources/db/migration). Add a new migration for schema changes; do not edit an already-applied migration.
-- **LiveKit speech agent:** [apps/agent/src/index.ts](./apps/agent/src/index.ts) consumes microphone/system-audio tracks, checks per-member consent through the Java internal API, publishes realtime events through Redis, and sends finalized speech chat to the API. Per-member noise filtering is an opt-in STT-only RNNoise stage in [apps/agent/src/noise-filter.ts](./apps/agent/src/noise-filter.ts); it does not alter call audio. Transcript buffering, chunking, and silence timing are in [apps/agent/src/speech-chat.ts](./apps/agent/src/speech-chat.ts).
-- **Document services:** Java document API/job handling is in `DocumentController`, `DocumentApplicationService`, `DocumentJobClaimer`, and `DocumentProcessor`. The isolated Node validation/extraction service is [apps/parser/src/server.ts](./apps/parser/src/server.ts); the Python document translation/OCR service is [apps/python-document-translator/app/main.py](./apps/python-document-translator/app/main.py). Check the relevant file-type path before changing document behavior.
+- **Java application:** [apps/java-api](./apps/java-api) is Spring Boot 3.5 on Java 17, with Thymeleaf, Spring Security, Redis Cache, JPA, and WebSocket dependencies. Thymeleaf pages are not yet migrated; existing API controllers and business operations remain under `controller/` and `service/`. Its current Spring Security chain permits requests to the existing custom filters and service-level authorization; preserve those origin/CSRF/session checks until authentication is migrated.
+- **Database:** the active local/AWS profiles use MySQL-compatible Aurora settings and Flyway migrations in [apps/java-api/src/main/resources/db/migration/mysql](./apps/java-api/src/main/resources/db/migration/mysql). PostgreSQL migrations in [apps/java-api/src/main/resources/db/migration](./apps/java-api/src/main/resources/db/migration) are historical and are not loaded by the MySQL profiles. Do not edit applied migrations.
+- **Speech recognition:** [apps/web/src/speech-capture.ts](./apps/web/src/speech-capture.ts) captures the independently consented microphone or system-audio source and streams 16 kHz PCM over the authenticated room speech socket. [RoomSpeechWebSocketHandler.java](./apps/java-api/src/main/java/io/transmeet/RoomSpeechWebSocketHandler.java) enforces session/consent checks, and [SpeechRecognitionService.java](./apps/java-api/src/main/java/io/transmeet/service/SpeechRecognitionService.java) streams to Gemini Live, publishes transcript events through Redis, and persists finalized speech through the room chat flow.
+- **Documents:** Document upload/translation was removed as an approved scope decision. The MySQL baseline's legacy `DocumentJob` table is dropped by `V3__remove_document_jobs.sql`; PostgreSQL migration history remains untouched.
 - **Translation:** Java provider selection, translation adapters (Gemini, Google, and LM Studio), masking, and glossary handling are in [apps/java-api/src/main/java/io/transmeet/service/TranslationService.java](./apps/java-api/src/main/java/io/transmeet/service/TranslationService.java). Provider settings are bound in [apps/java-api/src/main/java/io/transmeet/config/TransMeetProperties.java](./apps/java-api/src/main/java/io/transmeet/config/TransMeetProperties.java); shared language/types are in [packages/shared/src/index.ts](./packages/shared/src/index.ts).
-- **Runtime topology/config:** [docker-compose.yml](./docker-compose.yml) defines web, admin, Java API, agent, parser, Python document translator, database, Redis, LiveKit, and supporting services. Environment variable names/defaults are documented in [.env.example](./.env.example). Never put secrets in this guide or source control.
+- **Runtime topology/config:** [docker-compose.yml](./docker-compose.yml) currently defines the React web/admin apps, Java API, local MySQL/Redis, LiveKit, and supporting services. Environment variable names/defaults are documented in [.env.example](./.env.example). Never put secrets in this guide or source control.
 
 ## Main request flows
 
 ### Meetings, chat, and speech
 
 1. The web client calls `/api/v1/rooms/...` and opens the room event WebSocket. The Java `RoomController` delegates room behavior to `RoomApplicationService`; WebSocket setup/tickets are in `RoomWebSocketConfiguration` and the room service.
-2. LiveKit media is client-to-LiveKit. Microphone and system-audio recognition have separate consent fields; inspect the web controls, Java room preferences/internal agent service, and agent reconciliation together when changing consent or recognition.
-3. The agent publishes transcript/translation events through Redis. Finalized spoken text is submitted to the internal Java API and then follows the room chat persistence/translation flow. Audio itself is not the chat record; check current consent, retention, and UI claims before changing this path.
+2. LiveKit carries call media. Microphone and system-audio recognition have separate consent fields; opted-in audio is separately captured by the browser and sent as PCM to the Java speech WebSocket. The Java handler revalidates session and consent while streaming; do not merge the consent fields or treat the speech stream as call media.
+3. Java streams authorized audio to Gemini Live and publishes transcript/translation events through Redis. Finalized spoken text follows the room chat persistence/translation flow. Audio itself is not the chat record; check current consent, retention, and UI claims before changing this path.
 4. The web meeting UI, room state, and styling are concentrated in `apps/web/src/main.tsx` and `style.css`; avoid broad edits to this large file when a focused component/helper change is enough.
 5. A host can permanently delete a room; ending a room also deletes it when it has no saved chat messages. Room-row locking coordinates chat writes and membership changes with cleanup.
 6. Room hosts select a language pair at creation. Hosts start in the selected direction, new members start in the reverse direction, and the room API only accepts those two languages.
 
-### Documents and translations
+### Translation
 
-- User-facing API routes are in the Java controllers; validation and business rules are in the corresponding service. Follow upload → storage/job → processor → parser/translator → status/download before changing document behavior.
-- Translation providers are shared across text/chat/document flows where configured. Preserve masking/error behavior in the translation provider; do not add success-shaped fallbacks.
+- Translation providers serve text and meeting chat. Preserve masking/error behavior in the translation provider; do not add success-shaped fallbacks.
 
 ## Change and validation checklist
 
@@ -51,11 +50,13 @@ For documentation-only changes, update the map only if its guidance or system fa
 
 ## Change log
 
+- 2026-12-10: Added browser-to-Java consented PCM speech streaming through Gemini Live while retaining LiveKit for call media.
+- 2026-12-10: Removed the legacy LiveKit speech agent/internal API and unsupported RNNoise preference; Java owns consented speech streaming.
+- 2026-12-10: Moved custom auth sessions to Redis and removed document translation, its UI, and parser/translator services.
+- 2026-12-10: Established Java 17, Spring Security/Thymeleaf/Cache dependencies, local/AWS MySQL+Redis profiles, and a MySQL Flyway baseline; legacy UI and workers remain during migration.
 - 2026-12-09: Redesigned the meeting workspace homepage with a dark premium SaaS layout, Lucide icons, filters, skeletons, and confirmation modal; room chat remained unchanged.
 - 2026-12-09: Added configurable OpenAI-compatible LM Studio translation for text, chat, and documents.
 - 2026-12-09: Added host-selected room language pairs, reverse defaults for members, and API enforcement.
 - 2026-12-09: Pruned development dependencies from the agent runtime image.
 - 2026-12-09: Increased npm download concurrency for the agent image build.
 - 2026-12-09: Configured Compose to limit concurrent engine operations for sequential service builds.
-- 2026-12-09: Added opt-in STT noise filtering and host/automatic room deletion behavior.
-- 2026-12-09: Added this repository map and persistent maintenance guidance; no source code changed.

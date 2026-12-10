@@ -151,7 +151,7 @@ class RoomApplicationServiceTest {
                 operations, liveKit, translator, properties, redis);
 
         assertThrows(ApiException.class, () -> service.preferences(request, room.id,
-                new RoomPreferencesRequest(null, null, null, "fr", null, null)));
+                new RoomPreferencesRequest(null, null, null, "fr", null)));
         verify(members, org.mockito.Mockito.never()).save(member);
     }
 
@@ -187,23 +187,20 @@ class RoomApplicationServiceTest {
         when(members.findByRoomIdAndUserIdAndStatusAndLeftAtIsNull(room.id, user.id, "approved"))
                 .thenReturn(java.util.List.of(member));
         when(properties.translation()).thenReturn(new TransMeetProperties.Translation(
-                "gemini", null, "gemini-key", null, null, null, null, null, 2000));
+                "gemini", null, "gemini-key", null, null, null, null, null, null, 2000));
         when(members.countByRoomIdAndStatusAndLeftAtIsNullAndSttConsentTrue(room.id, "approved")).thenReturn(0L);
         when(members.countByRoomIdAndStatusAndLeftAtIsNullAndSystemAudioConsentTrue(room.id, "approved"))
                 .thenReturn(1L);
-        when(liveKit.createDispatch(room.id)).thenReturn("dispatch-1");
 
         RoomApplicationService service = new RoomApplicationService(
                 auth, users, rooms, members, invites, messages, chatTranslations, audit,
                 operations, liveKit, translator, properties, redis);
 
         Map<String, Object> result = service.preferences(request, room.id,
-                new RoomPreferencesRequest(null, true, null, null, null, true));
+                new RoomPreferencesRequest(null, true, null, null, null));
 
         assertEquals(true, result.get("realtimeEnabled"));
         assertEquals(true, result.get("systemAudioConsent"));
-        assertEquals(true, result.get("noiseFilterEnabled"));
-        verify(liveKit).createDispatch(room.id);
     }
 
     @Test
@@ -233,11 +230,10 @@ class RoomApplicationServiceTest {
         room.expiresAt = LocalDateTime.now().plusMinutes(5);
         when(rooms.findByIdForUpdate(room.id)).thenReturn(Optional.of(room));
         when(properties.translation()).thenReturn(new TransMeetProperties.Translation(
-                "gemini", null, "gemini-key", null, null, null, null, null, 2000));
+                "gemini", null, "gemini-key", null, null, null, null, null, null, 2000));
         when(members.countByRoomIdAndStatusAndLeftAtIsNullAndSttConsentTrue(room.id, "approved")).thenReturn(0L);
         when(members.countByRoomIdAndStatusAndLeftAtIsNullAndSystemAudioConsentTrue(room.id, "approved"))
                 .thenReturn(1L);
-        when(liveKit.createDispatch(room.id)).thenReturn("dispatch-1");
 
         RoomApplicationService service = new RoomApplicationService(
                 auth, users, rooms, members, invites, messages, chatTranslations, audit,
@@ -246,7 +242,6 @@ class RoomApplicationServiceTest {
         Map<String, Boolean> result = service.realtime(request, room.id, new RealtimeRequest(true));
 
         assertEquals(Map.of("enabled", true), result);
-        verify(liveKit).createDispatch(room.id);
     }
 
     @Test

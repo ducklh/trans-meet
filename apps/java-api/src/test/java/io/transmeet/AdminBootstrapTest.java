@@ -59,6 +59,6 @@ class AdminBootstrapTest {
     private static TransMeetProperties properties(String email, String password) {
         return new TransMeetProperties(
                 "http://localhost:3000", "http://localhost:3001", false, "transmeet", 12, 2,
-                null, null, null, null, null, "internal", "", email, password);
+                null, null, null, "", email, password);
     }
 }

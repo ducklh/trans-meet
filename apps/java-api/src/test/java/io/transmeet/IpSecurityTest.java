@@ -71,6 +71,6 @@ class IpSecurityTest {
     private static TransMeetProperties properties(String trustedProxies) {
         return new TransMeetProperties(
                 "http://localhost:3000", "http://localhost:3001", false, "transmeet", 12, 2,
-                null, null, null, null, null, "internal", trustedProxies, "", "");
+                null, null, null, trustedProxies, "", "");
     }
 }

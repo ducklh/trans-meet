@@ -49,7 +49,7 @@ class TranslationServiceTest {
     void appsScriptProviderSendsSharedTokenAndUsesLanguageAppResponse() {
         TransMeetProperties properties = mock(TransMeetProperties.class);
         when(properties.translation()).thenReturn(new TransMeetProperties.Translation(
-                "google-apps-script", "[]", null, null, null, null,
+                "google-apps-script", "[]", null, null, null, null, null,
                 "https://script.google.com/macros/s/test/exec", "test-token", 20000));
         SensitiveTermRepository sensitiveTerms = mock(SensitiveTermRepository.class);
         when(sensitiveTerms.findAllByOrderByCreatedAtDesc()).thenReturn(List.of());
@@ -88,7 +88,7 @@ class TranslationServiceTest {
     void appsScriptTokenRejectionExplainsWhichConfigurationMustMatch() {
         TransMeetProperties properties = mock(TransMeetProperties.class);
         when(properties.translation()).thenReturn(new TransMeetProperties.Translation(
-                "google-apps-script", "[]", null, null, null, null,
+                "google-apps-script", "[]", null, null, null, null, null,
                 "https://script.google.com/macros/s/test/exec", "test-token", 20000));
         SensitiveTermRepository sensitiveTerms = mock(SensitiveTermRepository.class);
         when(sensitiveTerms.findAllByOrderByCreatedAtDesc()).thenReturn(List.of());
@@ -115,7 +115,7 @@ class TranslationServiceTest {
     void appsScriptInvalidResultReportsResponseShapeWithoutExposingValues() {
         TransMeetProperties properties = mock(TransMeetProperties.class);
         when(properties.translation()).thenReturn(new TransMeetProperties.Translation(
-                "google-apps-script", "[]", null, null, null, null,
+                "google-apps-script", "[]", null, null, null, null, null,
                 "https://script.google.com/macros/s/test/exec", "test-token", 20000));
         SensitiveTermRepository sensitiveTerms = mock(SensitiveTermRepository.class);
         when(sensitiveTerms.findAllByOrderByCreatedAtDesc()).thenReturn(List.of());
@@ -142,7 +142,7 @@ class TranslationServiceTest {
     void appsScriptDoesNotFollowRedirectsOutsideGoogleContentService() {
         TransMeetProperties properties = mock(TransMeetProperties.class);
         when(properties.translation()).thenReturn(new TransMeetProperties.Translation(
-                "google-apps-script", "[]", null, null, null, null,
+                "google-apps-script", "[]", null, null, null, null, null,
                 "https://script.google.com/macros/s/test/exec", "test-token", 20000));
         SensitiveTermRepository sensitiveTerms = mock(SensitiveTermRepository.class);
         when(sensitiveTerms.findAllByOrderByCreatedAtDesc()).thenReturn(List.of());

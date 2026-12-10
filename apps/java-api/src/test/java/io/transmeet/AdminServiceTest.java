@@ -10,18 +10,18 @@ import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
-import io.transmeet.entity.SessionEntity;
 import io.transmeet.entity.AuditEventEntity;
 import io.transmeet.entity.UserEntity;
 import io.transmeet.exception.ApiException;
 import io.transmeet.repository.AuditEventRepository;
 import io.transmeet.repository.IpPolicyRepository;
 import io.transmeet.repository.SensitiveTermRepository;
-import io.transmeet.repository.SessionRepository;
 import io.transmeet.repository.UserRepository;
 import io.transmeet.service.AdminService;
 import io.transmeet.service.AuditService;
 import io.transmeet.service.AuthService;
+import io.transmeet.service.AuthSession;
+import io.transmeet.service.AuthSessionStore;
 import io.transmeet.service.IpPolicyService;
 import io.transmeet.service.RoomOperations;
 import jakarta.servlet.http.HttpServletRequest;
@@ -39,7 +39,7 @@ import org.mockito.junit.jupiter.MockitoExtension;
 class AdminServiceTest {
     @Mock AuthService auth;
     @Mock UserRepository users;
-    @Mock SessionRepository sessions;
+    @Mock AuthSessionStore sessions;
     @Mock AuditEventRepository auditEvents;
     @Mock IpPolicyRepository ipPolicies;
     @Mock SensitiveTermRepository sensitiveTerms;
@@ -78,7 +78,7 @@ class AdminServiceTest {
         UserEntity target = new UserEntity();
         target.id = "user-2";
         target.role = "USER";
-        SessionEntity session = new SessionEntity();
+        AuthSession session = new AuthSession();
         session.id = "session-1";
         session.userId = target.id;
         when(users.findById(target.id)).thenReturn(Optional.of(target));

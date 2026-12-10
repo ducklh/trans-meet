@@ -59,7 +59,7 @@ public class LiveKitService {
         Map<String, Object> response = postTwirp(
                 "/twirp/livekit.RoomService/ListParticipants",
                 Map.of("room", roomId),
-    adminToken(roomId, false)
+    adminToken(roomId)
         );
         Object raw = response.get("participants");
     if (!(raw instanceof List<?> participants)) return List.of();
@@ -75,28 +75,15 @@ public class LiveKitService {
     if (present) {
     postTwirp("/twirp/livekit.RoomService/RemoveParticipant",
                     Map.of("room", roomId, "identity", identity),
-    adminToken(roomId, false));
+    adminToken(roomId));
         }
-    }
-
-    public String createDispatch(String roomId) {
-        Map<String, Object> response = postTwirp(
-                "/twirp/livekit.AgentDispatchService/CreateDispatch",
-                Map.of("room", roomId, "agentName", settings.agentName(),
-                        "metadata", json(Map.of("roomId", roomId))),
-    adminToken(roomId, true)
-        );
-        Object dispatch = response.get("dispatch");
-    if (dispatch instanceof Map<?, ?> map && map.get("id") instanceof String id) return id;
-    if (response.get("id") instanceof String id) return id;
-    throw new IllegalStateException("LiveKit returned no agent dispatch ID.");
     }
 
     public void deleteDispatch(String dispatchId, String roomId) {
         try {
     postTwirp("/twirp/livekit.AgentDispatchService/DeleteDispatch",
                     Map.of("dispatchId", dispatchId, "room", roomId),
-    adminToken(roomId, true));
+    adminToken(roomId));
         } catch (HttpClientErrorException.NotFound ignored) {
             // A dispatch already removed by LiveKit is treated as completed cleanup.
         }
@@ -112,11 +99,9 @@ public class LiveKitService {
         return settings.publicUrl();
     }
 
-    private String adminToken(String roomId, boolean dispatch) {
+    private String adminToken(String roomId) {
         long now = Instant.now().getEpochSecond();
-        Map<String, Object> video = dispatch
-                ? Map.of("roomAdmin", true, "room", roomId)
-                : Map.of("roomAdmin", true, "room", roomId);
+        Map<String, Object> video = Map.of("roomAdmin", true, "room", roomId);
     return signJwt(Map.of(
                 "iss", settings.apiKey(),
                 "sub", settings.apiKey(),

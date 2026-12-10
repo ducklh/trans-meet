@@ -1,6 +1,8 @@
 # Kế hoạch và đặc tả triển khai Trans Meet
 
-> Tài liệu này vừa là kiến trúc vừa là yêu cầu triển khai cho agent. Khi có lựa chọn mở, ưu tiên các quyết định cố định trong mục 14; không dừng lại để hỏi lại những lựa chọn đã chốt.
+> **Trạng thái:** Đây là đặc tả MVP ban đầu, chỉ được giữ làm tài liệu lịch sử và không phải hướng dẫn triển khai hiện tại. Phạm vi dịch tài liệu cùng các runtime Node/Python và speech agent riêng đã được gỡ bỏ; trạng thái hiện tại được ghi trong [AGENTS.md](../AGENTS.md).
+
+> Các yêu cầu trong tài liệu này mô tả mục tiêu MVP ban đầu, không còn là yêu cầu triển khai cho coding agent.
 
 ## 1. Mục tiêu và giả định
 
@@ -15,7 +17,7 @@ Trong MVP, “dịch tin nhắn” là dịch văn bản người dùng chủ đ
 
 **Đánh giá tổng quan:** đặc tả này phù hợp để agent triển khai một MVP web có đủ ba luồng dịch tin nhắn/văn bản, tài liệu và cuộc họp, vì đã chốt stack, luồng dữ liệu, bảo mật, Docker và tiêu chí nghiệm thu. Đây không phải đặc tả production-ready: MVP không tích hợp nền tảng chat ngoài, không giữ nguyên layout PDF, cuộc gọi không có E2EE và việc dịch giọng nói phụ thuộc khả năng/model/quota thực tế của Gemini. Các giới hạn này phải được thể hiện trong giao diện/README, không được che bằng mock hoặc lời hứa chất lượng.
 
-**Trạng thái mã nguồn hiện tại:** ứng dụng triển khai dịch văn bản, tài liệu PDF/DOCX, tài khoản, quản lý phiên, chat phòng họp dịch theo ngôn ngữ mỗi thành viên và cuộc gọi audio/video tùy chọn. Phòng mở ở chế độ chat-only, không kết nối mic/camera cho đến khi thành viên bật. Tin nhắn chat được lưu trong database. Nhận dạng micro chỉ bật được trong cuộc gọi đã kết nối khi mic đang bật; tắt mic sẽ thu hồi consent. Nhận dạng âm thanh hệ thống là lựa chọn riêng, dùng browser display capture và chỉ publish audio track; consent audio từ bất kỳ thành viên nào tự bật xử lý realtime cho phòng, host vẫn có thể tắt toàn phòng trong settings. Từng nguồn cần consent riêng và tin nhắn được gắn nhãn `microphone` hoặc `system_audio`; âm thanh hệ thống có thể trộn nhiều người/nguồn và được quy về người chia sẻ, không suy ra người nói gốc. Chưa xác minh tích hợp đầu-cuối với LiveKit/Gemini thật trong môi trường triển khai; không coi typecheck/unit tests là bằng chứng provider thật hoạt động.
+**Trạng thái mã nguồn tại thời điểm đặc tả:** ứng dụng triển khai dịch văn bản, tài khoản, quản lý phiên, chat phòng họp dịch theo ngôn ngữ mỗi thành viên và cuộc gọi audio/video tùy chọn. Phòng mở ở chế độ chat-only, không kết nối mic/camera cho đến khi thành viên bật. Tin nhắn chat được lưu trong database. Nhận dạng micro chỉ bật được trong cuộc gọi đã kết nối khi mic đang bật; tắt mic sẽ thu hồi consent. Nhận dạng âm thanh hệ thống là lựa chọn riêng, dùng browser display capture và chỉ publish audio track; consent audio từ bất kỳ thành viên nào tự bật xử lý realtime cho phòng, host vẫn có thể tắt toàn phòng trong settings. Từng nguồn cần consent riêng và tin nhắn được gắn nhãn `microphone` hoặc `system_audio`; âm thanh hệ thống có thể trộn nhiều người/nguồn và được quy về người chia sẻ, không suy ra người nói gốc. Chưa xác minh tích hợp đầu-cuối với LiveKit/Gemini thật trong môi trường triển khai; không coi typecheck/unit tests là bằng chứng provider thật hoạt động.
 
 Tài liệu này đề xuất kiến trúc MVP, chưa phải cam kết rằng dịch vụ bên thứ ba có thể xử lý dữ liệu theo chính sách lưu giữ mong muốn. Cần xác minh chính sách dữ liệu, khu vực xử lý và điều khoản của từng nhà cung cấp trước khi đưa dữ liệu nhạy cảm vào hệ thống.
 
@@ -72,7 +74,7 @@ Mọi dependency phải được khóa bằng lockfile. Phiên bản image/conta
 
 ## 4. Cấu trúc dự án mục tiêu
 
-The current repository is an implementation in progress and does not yet match every module shown below: the React/Vite entry point is `apps/web/src/main.tsx`, Java API routes are in `apps/java-api/src/main/java/io/transmeet`, and `apps/agent/src/index.ts` handles realtime captioning. The architecture tree below is a target organization, not a claim that every listed module exists.
+This tree records an early target organization, not the current implementation. The current system map is in [AGENTS.md](../AGENTS.md).
 
 ```text
 trans-meet/

@@ -24,7 +24,7 @@ public class HealthService {
 
     public ResponseEntity<HealthResponse> ready() {
         try (Connection connection = dataSource.getConnection()) {
-            if (!connection.isValid(2)) throw new IllegalStateException("PostgreSQL connection is not valid.");
+            if (!connection.isValid(2)) throw new IllegalStateException("Database connection is not valid.");
             try (var redis = redisConnectionFactory.getConnection()) {
                 if (!"PONG".equalsIgnoreCase(redis.ping())) {
                     throw new IllegalStateException("Redis did not respond to PING.");

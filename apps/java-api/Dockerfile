@@ -1,11 +1,11 @@
 # syntax=docker/dockerfile:1
-FROM maven:3.9.9-eclipse-temurin-21 AS build
+FROM maven:3.9.9-eclipse-temurin-17 AS build
 WORKDIR /workspace
 COPY apps/java-api/pom.xml ./pom.xml
 COPY apps/java-api/src ./src
 RUN --mount=type=cache,target=/root/.m2/repository mvn -B -q -DskipTests package
 
-FROM eclipse-temurin:21-jre
+FROM eclipse-temurin:17-jre
 WORKDIR /app
 RUN apt-get update && apt-get install -y --no-install-recommends curl \
     && rm -rf /var/lib/apt/lists/*

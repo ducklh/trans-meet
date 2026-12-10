@@ -28,6 +28,9 @@ import org.springframework.data.redis.core.script.DefaultRedisScript;
 import org.springframework.http.HttpMethod;
 import org.springframework.security.crypto.argon2.Argon2PasswordEncoder;
 import org.springframework.security.crypto.password.PasswordEncoder;
+import org.springframework.security.config.annotation.web.builders.HttpSecurity;
+import org.springframework.security.config.annotation.web.configurers.AbstractHttpConfigurer;
+import org.springframework.security.web.SecurityFilterChain;
 import org.springframework.stereotype.Component;
 import org.springframework.web.filter.OncePerRequestFilter;
 import org.springframework.web.method.HandlerMethod;
@@ -40,6 +43,17 @@ import static org.springframework.http.HttpStatus.FORBIDDEN;
 
 @Configuration
 class SecurityConfiguration {
+    @Bean
+    SecurityFilterChain securityFilterChain(HttpSecurity http) throws Exception {
+        // Existing request filters and application services enforce origin, CSRF, authentication, and authorization.
+        return http
+                .authorizeHttpRequests(authorize -> authorize.anyRequest().permitAll())
+                .csrf(AbstractHttpConfigurer::disable)
+                .formLogin(AbstractHttpConfigurer::disable)
+                .httpBasic(AbstractHttpConfigurer::disable)
+                .build();
+    }
+
     @Bean
     PasswordEncoder passwordEncoder() {
         return new Argon2PasswordEncoder(16, 32, 1, 65536, 3);
@@ -75,15 +89,6 @@ class BrowserSecurityFilter extends OncePerRequestFilter {
             throws ServletException, IOException {
         request.setAttribute("requestId", java.util.UUID.randomUUID().toString());
         if (request.getRequestURI().startsWith("/health/")) {
-            chain.doFilter(request, response);
-            return;
-        }
-        String internalToken = properties.internalToken();
-        String suppliedInternalToken = request.getHeader("X-Internal-Token");
-        if (request.getRequestURI().startsWith("/api/v1/internal/agent/")
-                && internalToken != null && !internalToken.isBlank()
-                && suppliedInternalToken != null
-                && AuthService.secureEqual(internalToken, suppliedInternalToken)) {
             chain.doFilter(request, response);
             return;
         }
@@ -153,7 +158,7 @@ class BrowserSecurityFilter extends OncePerRequestFilter {
                 || !("http://localhost:3000".equals(origin) || "http://localhost:3001".equals(origin))) {
             return false;
         }
-        String codespaceOrigin = allowedOrigins.getFirst();
+        String codespaceOrigin = allowedOrigins.get(0);
         if ("same-origin".equals(fetchSite)) return true;
         if (referer == null) return false;
         try {

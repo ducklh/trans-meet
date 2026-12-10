@@ -28,7 +28,7 @@ public final class ApiDtos {
 
     public static record RoomPreferencesRequest(
             Boolean sttConsent, Boolean systemAudioConsent, Boolean receiveCaptions,
-            String sourceLanguage, String targetLanguage, Boolean noiseFilterEnabled) {}
+            String sourceLanguage, String targetLanguage) {}
 
     public static record ApproveMemberRequest(String userId, String action) {}
 
@@ -38,23 +38,7 @@ public final class ApiDtos {
 
     public static record ChatSendRequest(String text, String sourceLanguage) {}
 
-    public static record AgentSpeechChatRequest(
-            String livekitIdentity, String utteranceId, String text, String audioSource) {}
-
-    public static record CreateDocumentRequest(String filename, String targetLanguage, String sourceLanguage) {}
-
     public static record TranslateRequest(String text, String sourceLanguage, String targetLanguage, Boolean saveHistory) {}
-
-    public static record AgentMemberState(
-            String livekitIdentity,
-            String userId,
-            boolean sttConsent,
-            boolean systemAudioConsent,
-            boolean noiseFilterEnabled,
-            String sourceLanguage,
-            String targetLanguage) {}
-
-    public static record AgentRoomState(boolean active, List<AgentMemberState> members) {}
 
     public static record CsrfResponse(String csrfToken) {}
     public static record MessageResponse(String message) {}
@@ -66,14 +50,6 @@ public final class ApiDtos {
             String id, String createdAt, String lastSeenAt, String expiresAt, boolean isCurrent) {}
     public static record SessionsResponse(List<SessionResponse> sessions) {}
     public static record OkResponse(boolean ok) {}
-    public static record CreateDocumentResponse(
-            String id, String status, String uploadUrl, java.util.Map<String, String> uploadFields,
-            String objectKey, int maxBytes) {}
-    public static record DocumentQueuedResponse(String id, String status) {}
-    public static record DocumentStatusResponse(
-            String id, String filename, String status, int progress, String errorCode,
-            String createdAt, String targetLanguage) {}
-    public static record DocumentResultResponse(String downloadUrl, int expiresIn) {}
     public static record TranslationCapabilitiesResponse(
             String provider, List<java.util.Map<String, String>> sourceLanguages,
             List<java.util.Map<String, String>> targetLanguages, boolean autoDetect, int maxInputCharacters) {}

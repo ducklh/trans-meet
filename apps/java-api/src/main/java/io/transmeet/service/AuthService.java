@@ -31,14 +31,14 @@ public class AuthService {
     public static final String USER_ATTRIBUTE = "transmeet.user";
     private static final SecureRandom RANDOM = new SecureRandom();
 
-    private final SessionRepository sessions;
+    private final AuthSessionStore sessions;
     private final UserRepository users;
     private final PasswordEncoder passwordEncoder;
     private final TransMeetProperties properties;
     private final String dummyPasswordHash;
 
     public AuthService(
-            SessionRepository sessions,
+            AuthSessionStore sessions,
             UserRepository users,
             PasswordEncoder passwordEncoder,
             TransMeetProperties properties) {
@@ -72,14 +72,14 @@ public class AuthService {
     @Transactional
     public SessionContext resolveSession(HttpServletRequest request) {
         Object existing = request.getAttribute(SESSION_ATTRIBUTE);
-    if (existing instanceof SessionEntity session) {
+    if (existing instanceof AuthSession session) {
             UserEntity user = (UserEntity) request.getAttribute(USER_ATTRIBUTE);
             return user == null ? null : new SessionContext(session, user);
         }
         String token = cookieValue(request, sessionCookieName());
     if (token == null || token.isBlank()) return null;
         LocalDateTime now = utcNow();
-        SessionEntity session = sessions.findByTokenHash(hash(token)).orElse(null);
+        AuthSession session = sessions.findByTokenHash(hash(token)).orElse(null);
     if (session == null || session.revokedAt != null
                 || !session.expiresAt.isAfter(now) || !session.idleExpires.isAfter(now)) return null;
         UserEntity user = users.findById(session.userId).orElse(null);
@@ -108,7 +108,7 @@ public class AuthService {
     public SessionContext touchSessionId(String id) {
     if (id == null || id.isBlank()) return null;
         LocalDateTime now = utcNow();
-        SessionEntity session = sessions.findById(id).orElse(null);
+        AuthSession session = sessions.findById(id).orElse(null);
     if (session == null || session.revokedAt != null
                 || !session.expiresAt.isAfter(now) || !session.idleExpires.isAfter(now)) return null;
         UserEntity user = users.findById(session.userId).orElse(null);
@@ -126,7 +126,7 @@ public class AuthService {
     public SessionContext validateSessionId(String id) {
     if (id == null || id.isBlank()) return null;
         LocalDateTime now = utcNow();
-        SessionEntity session = sessions.findById(id).orElse(null);
+        AuthSession session = sessions.findById(id).orElse(null);
     if (session == null || session.revokedAt != null
                 || !session.expiresAt.isAfter(now) || !session.idleExpires.isAfter(now)) return null;
         UserEntity user = users.findById(session.userId).orElse(null);
@@ -158,7 +158,7 @@ public class AuthService {
         String token = randomToken();
         String csrf = randomToken();
         LocalDateTime now = utcNow();
-        SessionEntity session = new SessionEntity();
+        AuthSession session = new AuthSession();
         session.id = java.util.UUID.randomUUID().toString();
         session.userId = userId;
         session.tokenHash = hash(token);
@@ -233,7 +233,7 @@ public class AuthService {
 
     private SessionContext resolveTokenHash(String tokenHash) {
         LocalDateTime now = utcNow();
-        SessionEntity session = sessions.findByTokenHash(tokenHash).orElse(null);
+        AuthSession session = sessions.findByTokenHash(tokenHash).orElse(null);
     if (session == null || session.revokedAt != null
                 || !session.expiresAt.isAfter(now) || !session.idleExpires.isAfter(now)) return null;
         UserEntity user = users.findById(session.userId).orElse(null);

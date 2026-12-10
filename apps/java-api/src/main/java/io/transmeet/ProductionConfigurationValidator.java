@@ -7,6 +7,7 @@ import io.transmeet.repository.*;
 
 import io.transmeet.config.TransMeetProperties;
 import java.net.URI;
+import java.util.ArrayList;
 import java.util.List;
 import org.springframework.core.env.Environment;
 import org.springframework.stereotype.Component;
@@ -19,17 +20,11 @@ class ProductionConfigurationValidator {
             "SPRING_DATASOURCE_URL",
             "SPRING_DATASOURCE_USERNAME",
             "SPRING_DATASOURCE_PASSWORD",
-            "REDIS_URL",
-            "MINIO_ENDPOINT",
-            "MINIO_PUBLIC_ENDPOINT",
-            "MINIO_ACCESS_KEY",
-            "MINIO_SECRET_KEY",
             "LIVEKIT_INTERNAL_URL",
             "LIVEKIT_URL",
             "LIVEKIT_API_KEY",
             "LIVEKIT_API_SECRET",
-            "SMTP_HOST",
-            "INTERNAL_API_TOKEN");
+            "SMTP_HOST");
     private static final List<String> PLACEHOLDERS = List.of("local-only", "localhost", "devkey", "secret");
 
     ProductionConfigurationValidator(Environment environment, TransMeetProperties properties) {
@@ -43,21 +38,27 @@ class ProductionConfigurationValidator {
                     return PLACEHOLDERS.stream().anyMatch(value::contains);
                 })
                 .toList();
+        boolean redisConfigured = hasValue(environment, "REDIS_URL") || hasValue(environment, "REDIS_HOST");
         boolean secureAppUrl = isHttps(properties.appBaseUrl());
         boolean secureAdminUrl = isHttps(properties.adminBaseUrl());
         boolean secureCookie = properties.cookieSecure() || secureAppUrl;
-        boolean securePublicServices = isHttps(properties.minio().publicEndpoint())
-                && isWss(properties.livekit().publicUrl());
-        boolean strongInternalToken = properties.internalToken() != null
-                && properties.internalToken().length() >= 32
-                && PLACEHOLDERS.stream().noneMatch(properties.internalToken().toLowerCase()::contains);
-        if (!missing.isEmpty() || !weak.isEmpty() || !secureAppUrl || !secureAdminUrl || !secureCookie
-                || !securePublicServices || !strongInternalToken) {
-            throw new IllegalStateException("Invalid production configuration. Missing: "
-                    + (missing.isEmpty() ? "none" : String.join(", ", missing))
-                    + "; unsafe: " + (weak.isEmpty() ? "none" : String.join(", ", weak))
-                    + "; HTTPS URLs, secure cookies, and a unique internal API token are required.");
+        boolean securePublicServices = isWss(properties.livekit().publicUrl());
+        if (!missing.isEmpty() || !weak.isEmpty() || !redisConfigured || !secureAppUrl || !secureAdminUrl || !secureCookie
+                || !securePublicServices) {
+            List<String> problems = new ArrayList<>();
+            if (!missing.isEmpty()) problems.add("missing: " + String.join(", ", missing));
+            if (!redisConfigured) problems.add("REDIS_URL or REDIS_HOST is required");
+            if (!weak.isEmpty()) problems.add("unsafe placeholders: " + String.join(", ", weak));
+            if (!secureAppUrl || !secureAdminUrl || !secureCookie || !securePublicServices) {
+                problems.add("HTTPS URLs, secure cookies, and a public WSS URL are required");
+            }
+            throw new IllegalStateException("Invalid production configuration: " + String.join("; ", problems));
         }
+    }
+
+    private boolean hasValue(Environment environment, String name) {
+        String value = environment.getProperty(name);
+        return value != null && !value.isBlank();
     }
 
     private boolean isHttps(String value) {

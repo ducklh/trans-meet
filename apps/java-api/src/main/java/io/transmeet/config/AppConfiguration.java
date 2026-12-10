@@ -5,15 +5,16 @@ import java.util.List;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.cache.annotation.EnableCaching;
 import org.springframework.data.redis.connection.RedisConnectionFactory;
 import org.springframework.data.redis.core.StringRedisTemplate;
-import org.springframework.scheduling.concurrent.ThreadPoolTaskExecutor;
 import org.springframework.web.client.RestClient;
 import org.springframework.web.servlet.config.annotation.CorsRegistry;
 import org.springframework.web.servlet.config.annotation.WebMvcConfigurer;
 
 @Configuration
 @EnableConfigurationProperties(TransMeetProperties.class)
+@EnableCaching
 public class AppConfiguration {
     @Bean
     RestClient restClient() {
@@ -23,20 +24,6 @@ public class AppConfiguration {
     @Bean
     StringRedisTemplate stringRedisTemplate(RedisConnectionFactory connectionFactory) {
         return new StringRedisTemplate(connectionFactory);
-    }
-
-    @Bean
-    ThreadPoolTaskExecutor documentJobExecutor(TransMeetProperties properties) {
-        int concurrency = properties.documents().queueConcurrency();
-        if (concurrency < 1) throw new IllegalStateException("DOCUMENT_QUEUE_CONCURRENCY must be at least one.");
-        ThreadPoolTaskExecutor executor = new ThreadPoolTaskExecutor();
-        executor.setCorePoolSize(concurrency);
-        executor.setMaxPoolSize(concurrency);
-        executor.setQueueCapacity(0);
-        executor.setThreadNamePrefix("document-job-");
-        executor.setWaitForTasksToCompleteOnShutdown(true);
-        executor.setAwaitTerminationSeconds(30);
-        return executor;
     }
 
     @Bean

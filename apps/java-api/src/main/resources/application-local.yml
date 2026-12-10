@@ -1,0 +1,11 @@
+spring:
+  datasource:
+    driver-class-name: com.mysql.cj.jdbc.Driver
+    url: ${SPRING_DATASOURCE_URL:jdbc:mysql://localhost:3306/transmeet?useUnicode=true&characterEncoding=utf8&connectionTimeZone=UTC}
+    username: ${SPRING_DATASOURCE_USERNAME:transmeet}
+    password: ${SPRING_DATASOURCE_PASSWORD:local-only-db-password}
+  data:
+    redis:
+      url: ${REDIS_URL:redis://localhost:6379}
+  thymeleaf:
+    cache: false

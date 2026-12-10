@@ -6,7 +6,6 @@ import io.transmeet.entity.*;
 import io.transmeet.repository.*;
 import static io.transmeet.dto.ApiDtos.*;
 import io.transmeet.exception.ApiException;
-import io.transmeet.job.DocumentProcessor;
 import io.transmeet.service.*;
 
 import io.transmeet.repository.*;

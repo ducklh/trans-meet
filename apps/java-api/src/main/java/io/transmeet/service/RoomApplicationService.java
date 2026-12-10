@@ -6,7 +6,6 @@ import io.transmeet.entity.*;
 import io.transmeet.repository.*;
 import static io.transmeet.dto.ApiDtos.*;
 import io.transmeet.exception.ApiException;
-import io.transmeet.job.DocumentProcessor;
 import io.transmeet.service.*;
 
 import io.transmeet.repository.*;
@@ -497,7 +496,6 @@ public class RoomApplicationService {
             member.targetLanguage = body.targetLanguage();
             member.languagePreferencesSet = true;
         }
-        if (body.noiseFilterEnabled() != null) member.noiseFilterEnabled = body.noiseFilterEnabled();
         members.save(member);
         if (Boolean.TRUE.equals(body.sttConsent()) || Boolean.TRUE.equals(body.systemAudioConsent())) {
             enableRealtime(room, user.id);
@@ -508,7 +506,6 @@ public class RoomApplicationService {
         Map<String, Object> response = new LinkedHashMap<>();
         response.put("sttConsent", member.sttConsent);
         response.put("systemAudioConsent", member.systemAudioConsent);
-        response.put("noiseFilterEnabled", member.noiseFilterEnabled);
         response.put("receiveCaptions", member.receiveCaptions);
         response.put("sourceLanguage", member.sourceLanguage);
         response.put("targetLanguage", member.targetLanguage);
@@ -529,17 +526,6 @@ public class RoomApplicationService {
         }
         room.realtimeEnabled = true;
         room.authVersion++;
-        rooms.save(room);
-        String dispatchId;
-        try {
-            dispatchId = liveKit.createDispatch(room.id);
-        } catch (RuntimeException exception) {
-            room.realtimeEnabled = false;
-            rooms.save(room);
-            throw new ApiException(HttpStatus.SERVICE_UNAVAILABLE, "PROVIDER_UNAVAILABLE",
-                    "Realtime captions could not be started.");
-        }
-        room.realtimeDispatchId = dispatchId;
         rooms.save(room);
         audit.record("room.realtime_enabled", userId, room.id);
         operations.publish(room.id, "events", Map.of("type", "realtime-enabled"));
@@ -606,9 +592,19 @@ public class RoomApplicationService {
             }
         }
         RoomEntity roomForWrite = activeRoomForUpdate(id);
-        if (utteranceId != null && (!roomForWrite.realtimeEnabled || !sourceConsented)) {
-            throw new ApiException(HttpStatus.FORBIDDEN, "FORBIDDEN",
-                    "Speech recognition is not enabled for this member.");
+        if (utteranceId != null) {
+            RoomMemberEntity currentSender = members.findByRoomIdAndUserIdAndStatusAndLeftAtIsNull(
+                            id, sender.userId, "approved")
+                    .stream().findFirst()
+                    .orElseThrow(() -> new ApiException(HttpStatus.FORBIDDEN, "FORBIDDEN",
+                            "Speech recognition is not enabled for this member."));
+            boolean currentlyConsented = "microphone".equals(audioSource)
+                    ? currentSender.sttConsent
+                    : "system_audio".equals(audioSource) && currentSender.systemAudioConsent;
+            if (!roomForWrite.realtimeEnabled || !currentlyConsented) {
+                throw new ApiException(HttpStatus.FORBIDDEN, "FORBIDDEN",
+                        "Speech recognition is not enabled for this member.");
+            }
         }
         LocalDateTime createdAt = AuthService.utcNow();
         RoomChatMessageEntity message = new RoomChatMessageEntity();
@@ -751,7 +747,6 @@ public class RoomApplicationService {
         response.put("role", member.role);
         response.put("sttConsent", member.sttConsent);
         response.put("systemAudioConsent", member.systemAudioConsent);
-        response.put("noiseFilterEnabled", member.noiseFilterEnabled);
         response.put("receiveCaptions", member.receiveCaptions);
         response.put("sourceLanguage", member.sourceLanguage);
         response.put("targetLanguage", member.targetLanguage);

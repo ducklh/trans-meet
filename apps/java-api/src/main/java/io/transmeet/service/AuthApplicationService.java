@@ -6,7 +6,6 @@ import io.transmeet.entity.*;
 import io.transmeet.repository.*;
 import static io.transmeet.dto.ApiDtos.*;
 import io.transmeet.exception.ApiException;
-import io.transmeet.job.DocumentProcessor;
 import io.transmeet.service.*;
 
 import io.transmeet.repository.*;
@@ -47,23 +46,21 @@ public class AuthApplicationService {
 
     private final AuthService auth;
     private final UserRepository users;
-    private final SessionRepository sessions;
+    private final AuthSessionStore sessions;
     private final AuthTokenRepository tokens;
     private final AuditService audit;
     private final MailService mail;
     private final RoomOperations rooms;
-    private final DocumentStorage documentStorage;
     private final DeletionTombstoneRepository tombstones;
 
     public AuthApplicationService(
             AuthService auth,
             UserRepository users,
-            SessionRepository sessions,
+            AuthSessionStore sessions,
             AuthTokenRepository tokens,
             AuditService audit,
             MailService mail,
             RoomOperations rooms,
-            DocumentStorage documentStorage,
             DeletionTombstoneRepository tombstones) {
         this.auth = auth;
         this.users = users;
@@ -72,7 +69,6 @@ public class AuthApplicationService {
         this.audit = audit;
         this.mail = mail;
         this.rooms = rooms;
-        this.documentStorage = documentStorage;
         this.tombstones = tombstones;
     }
     public CsrfResponse csrf(HttpServletRequest request) {
@@ -162,7 +158,7 @@ public class AuthApplicationService {
     }
     public OkResponse revokeSession(HttpServletRequest request, String id) {
         UserEntity user = auth.requireUser(request);
-        SessionEntity session = sessions.findById(id)
+        AuthSession session = sessions.findById(id)
                 .filter(value -> value.userId.equals(user.id) && value.revokedAt == null)
                 .orElseThrow(() -> new ApiException(HttpStatus.NOT_FOUND, "NOT_FOUND", "Session not found."));
         session.revokedAt = AuthService.utcNow();
@@ -226,8 +222,10 @@ public class AuthApplicationService {
         user.passwordHash = auth.encodePassword(password);
         user.updatedAt = now;
         users.save(user);
-        sessions.findByUserIdAndRevokedAtIsNullAndExpiresAtAfter(user.id, now).forEach(value -> value.revokedAt = now);
-        sessions.saveAll(sessions.findByUserIdAndRevokedAtIsNullAndExpiresAtAfter(user.id, now));
+        List<AuthSession> activeSessions =
+                sessions.findByUserIdAndRevokedAtIsNullAndExpiresAtAfter(user.id, now);
+        activeSessions.forEach(session -> session.revokedAt = now);
+        sessions.saveAll(activeSessions);
         token.usedAt = now;
         tokens.save(token);
         audit.record("auth.password_reset", user.id, user.id);
@@ -243,8 +241,12 @@ public class AuthApplicationService {
         if (password.isBlank() || !auth.matchesPassword(password, user.passwordHash)) {
             throw new ApiException(HttpStatus.FORBIDDEN, "FORBIDDEN", "The password is incorrect.");
         }
-        documentStorage.deleteForUser(user.id);
         rooms.closeForAccountDeletion(user.id);
+        LocalDateTime now = AuthService.utcNow();
+        List<AuthSession> activeSessions = sessions
+                .findByUserIdAndRevokedAtIsNullAndExpiresAtAfter(user.id, now);
+        activeSessions.forEach(session -> session.revokedAt = now);
+        sessions.saveAll(activeSessions);
         audit.record("auth.account_deleted", user.id, user.id);
         DeletionTombstoneEntity tombstone = new DeletionTombstoneEntity();
         tombstone.id = UUID.randomUUID().toString();

@@ -1,0 +1,26 @@
+spring:
+  datasource:
+    driver-class-name: com.mysql.cj.jdbc.Driver
+    url: ${SPRING_DATASOURCE_URL}
+    username: ${SPRING_DATASOURCE_USERNAME}
+    password: ${SPRING_DATASOURCE_PASSWORD}
+    hikari:
+      data-source-properties:
+        sslMode: ${MYSQL_SSL_MODE:VERIFY_IDENTITY}
+  data:
+    redis:
+      host: ${REDIS_HOST}
+      port: ${REDIS_PORT:6379}
+      username: ${REDIS_USERNAME:}
+      password: ${REDIS_PASSWORD:}
+      ssl:
+        enabled: ${REDIS_SSL_ENABLED:true}
+transmeet:
+  app-base-url: ${APP_BASE_URL}
+  admin-base-url: ${ADMIN_BASE_URL:${APP_BASE_URL}}
+  cookie-secure: ${COOKIE_SECURE:true}
+  livekit:
+    internal-url: ${LIVEKIT_INTERNAL_URL}
+    public-url: ${LIVEKIT_URL}
+    api-key: ${LIVEKIT_API_KEY}
+    api-secret: ${LIVEKIT_API_SECRET}

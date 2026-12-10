@@ -3,6 +3,7 @@ import { createRoot } from "react-dom/client";
 import { LiveKitRoom, ParticipantTile, RoomAudioRenderer, TrackToggle, useMaybeTrackRefContext, useRoomContext, useTracks, type TrackReferenceOrPlaceholder } from "@livekit/components-react";
 import "@livekit/components-styles";
 import { RoomEvent, Track } from "livekit-client";
+import { downsampleToPcm16k } from "./speech-capture";
 import {
   CalendarDays,
   Copy,
@@ -124,18 +125,35 @@ type UserSession = { id: string; createdAt: string; lastSeenAt: string; expiresA
 type TranslationRecord = { id: string; sourceLanguage: string | null; targetLanguage: string; sourceText: string; translatedText: string; provider: string; createdAt: string };
 type ApiFailure = { error?: { code?: string; message?: string } };
 
-type SystemAudioCaptureHandle = {
-  start: () => Promise<void>;
-  stop: () => Promise<void>;
+type SpeechAudioSource = "microphone" | "system_audio";
+type PreparedSpeechCapture = {
+  track: MediaStreamTrack;
+  context: AudioContext;
+  socket?: WebSocket;
+  sourceNode?: MediaStreamAudioSourceNode;
+  processor?: ScriptProcessorNode;
+  gain?: GainNode;
+  intentionalClose?: boolean;
 };
 
-const SystemAudioCaptureBridge = React.forwardRef<SystemAudioCaptureHandle, {
+type RoomAudioCaptureHandle = {
+  start: () => Promise<void>;
+  stop: () => Promise<void>;
+  prepareSpeech: (audioSource: SpeechAudioSource) => Promise<void>;
+  startSpeech: (audioSource: SpeechAudioSource) => Promise<void>;
+  stopSpeech: (audioSource: SpeechAudioSource, dispose?: boolean) => Promise<void>;
+};
+
+const RoomAudioCaptureBridge = React.forwardRef<RoomAudioCaptureHandle, {
+  roomId: string;
+  getEventTicket: (roomId: string) => Promise<string>;
   onEnded: () => void;
   onError: (error: unknown) => void;
-}>(({ onEnded, onError }, ref) => {
+}>(({ roomId, getEventTicket, onEnded, onError }, ref) => {
   const room = useRoomContext();
   const trackRef = useRef<MediaStreamTrack | null>(null);
   const captureRef = useRef<MediaStream | null>(null);
+  const speechCapturesRef = useRef(new Map<SpeechAudioSource, PreparedSpeechCapture>());
   const mountedRef = useRef(false);
   const trackEndedHandlerRef = useRef<(() => void) | null>(null);
   const onEndedRef = useRef(onEnded);
@@ -143,7 +161,193 @@ const SystemAudioCaptureBridge = React.forwardRef<SystemAudioCaptureHandle, {
   onEndedRef.current = onEnded;
   onErrorRef.current = onError;
 
+  const getSpeechTrack = (audioSource: SpeechAudioSource) => {
+    if (audioSource === "system_audio") return trackRef.current;
+    return room.localParticipant.getTrackPublication(Track.Source.Microphone)
+      ?.track?.mediaStreamTrack || null;
+  };
+
+  const stopSpeech = async (audioSource: SpeechAudioSource, dispose = true) => {
+    const capture = speechCapturesRef.current.get(audioSource);
+    if (!capture) return;
+    if (capture.processor) {
+      capture.processor.onaudioprocess = null;
+      capture.processor.disconnect();
+      capture.processor = undefined;
+    }
+    capture.sourceNode?.disconnect();
+    capture.sourceNode = undefined;
+    capture.gain?.disconnect();
+    capture.gain = undefined;
+    if (capture.socket) {
+      const socket = capture.socket;
+      capture.socket = undefined;
+      capture.intentionalClose = true;
+      if (socket.readyState === WebSocket.OPEN) {
+        socket.send(JSON.stringify({ type: "stop" }));
+      }
+      socket.close();
+    }
+    if (dispose) {
+      speechCapturesRef.current.delete(audioSource);
+      if (capture.context.state !== "closed") await capture.context.close();
+    }
+  };
+
+  const prepareSpeech = async (audioSource: SpeechAudioSource) => {
+    const track = getSpeechTrack(audioSource);
+    if (!track || track.readyState !== "live") {
+      throw new Error(audioSource === "microphone"
+        ? "Mic chưa sẵn sàng để nhận dạng giọng nói."
+        : "Âm thanh hệ thống chưa sẵn sàng để nhận dạng.");
+    }
+    const existing = speechCapturesRef.current.get(audioSource);
+    if (existing?.track === track && existing.context.state !== "closed") {
+      await existing.context.resume();
+      return;
+    }
+    await stopSpeech(audioSource);
+    let context: AudioContext;
+    try {
+      context = new AudioContext({ sampleRate: 16_000 });
+    } catch {
+      context = new AudioContext();
+    }
+    try {
+      await context.resume();
+      if (context.state !== "running") throw new Error("AudioContext did not start.");
+      speechCapturesRef.current.set(audioSource, { track, context });
+    } catch (error) {
+      await context.close();
+      throw error;
+    }
+  };
+
+  const startSpeech = async (audioSource: SpeechAudioSource) => {
+    let capture = speechCapturesRef.current.get(audioSource);
+    if (!capture || capture.track !== getSpeechTrack(audioSource) || capture.context.state === "closed") {
+      await prepareSpeech(audioSource);
+      capture = speechCapturesRef.current.get(audioSource);
+    }
+    if (!capture) throw new Error("Audio capture could not be prepared.");
+    if (capture.socket?.readyState === WebSocket.OPEN) return;
+    await capture.context.resume();
+    if (capture.context.state !== "running") {
+      throw new Error("Trình duyệt không thể tiếp tục xử lý âm thanh.");
+    }
+
+    const ticket = await getEventTicket(roomId);
+    const websocketBase = new URL(API, window.location.origin);
+    websocketBase.protocol = window.location.protocol === "https:" ? "wss:" : "ws:";
+    const speechPath = `${websocketBase.pathname.replace(/\/$/, "")}/rooms/${encodeURIComponent(roomId)}/speech`;
+    const socket = new WebSocket(
+      `${websocketBase.origin}${speechPath}`,
+      ["trans-meet", `trans-meet-ticket.${ticket}`]
+    );
+    socket.binaryType = "arraybuffer";
+    capture.socket = socket;
+    capture.intentionalClose = false;
+
+    let ready = false;
+    let readySettled = false;
+    let resolveReady!: () => void;
+    let rejectReady!: (error: Error) => void;
+    const readyPromise = new Promise<void>((resolve, reject) => {
+      resolveReady = resolve;
+      rejectReady = reject;
+    });
+    const readyTimer = window.setTimeout(() => {
+      if (!readySettled) rejectReady(new Error("Speech connection timed out."));
+    }, 20_000);
+    socket.onopen = () => {
+      socket.send(JSON.stringify({ type: "start", audioSource }));
+    };
+    socket.onmessage = (event) => {
+      if (typeof event.data !== "string") return;
+      try {
+        const response = JSON.parse(event.data) as { type?: string; code?: string };
+        if (response.type === "speech-ready" && !readySettled) {
+          ready = true;
+          readySettled = true;
+          resolveReady();
+        } else if (response.type === "speech-error") {
+          const error = new Error(response.code === "PROVIDER_NOT_CONFIGURED"
+            ? "Gemini chưa được cấu hình để nhận dạng giọng nói."
+            : "Không thể kết nối dịch vụ nhận dạng giọng nói.");
+          if (!readySettled) {
+            readySettled = true;
+            rejectReady(error);
+          } else {
+            onErrorRef.current(error);
+          }
+        }
+      } catch {
+        onErrorRef.current(new Error("Không thể đọc trạng thái kết nối nhận dạng giọng nói."));
+      }
+    };
+    socket.onerror = () => {
+      const error = new Error("Không thể kết nối WebSocket nhận dạng giọng nói.");
+      if (!readySettled) {
+        readySettled = true;
+        rejectReady(error);
+      } else if (!capture.intentionalClose) {
+        onErrorRef.current(error);
+      }
+    };
+    socket.onclose = () => {
+      if (!readySettled) {
+        readySettled = true;
+        rejectReady(new Error("Kết nối nhận dạng giọng nói đã đóng."));
+      } else if (ready && !capture.intentionalClose) {
+        onErrorRef.current(new Error("Kết nối nhận dạng giọng nói đã đóng."));
+      }
+    };
+
+    try {
+      await readyPromise;
+    } catch (error) {
+      capture.socket = undefined;
+      capture.intentionalClose = true;
+      socket.close();
+      throw error;
+    } finally {
+      window.clearTimeout(readyTimer);
+    }
+
+    const sourceNode = capture.context.createMediaStreamSource(new MediaStream([capture.track]));
+    const processor = capture.context.createScriptProcessor(4096, 1, 1);
+    const gain = capture.context.createGain();
+    gain.gain.value = 0;
+    processor.onaudioprocess = (audioEvent) => {
+      if (socket.readyState !== WebSocket.OPEN) return;
+      if (socket.bufferedAmount > 128_000) {
+        const error = new Error("Mạng không thể theo kịp luồng âm thanh nhận dạng.");
+        onErrorRef.current(error);
+        void stopSpeech(audioSource).catch((stopError: unknown) => onErrorRef.current(stopError));
+        return;
+      }
+      try {
+        const channels = Array.from(
+          { length: audioEvent.inputBuffer.numberOfChannels },
+          (_, index) => audioEvent.inputBuffer.getChannelData(index)
+        );
+        const pcm = downsampleToPcm16k(channels, capture.context.sampleRate);
+        if (pcm.length > 0) socket.send(pcm);
+      } catch (error) {
+        onErrorRef.current(error);
+        void stopSpeech(audioSource).catch((stopError: unknown) => onErrorRef.current(stopError));
+      }
+    };
+    sourceNode.connect(processor);
+    processor.connect(gain);
+    gain.connect(capture.context.destination);
+    capture.sourceNode = sourceNode;
+    capture.processor = processor;
+    capture.gain = gain;
+  };
+
   const stop = async (notify = false) => {
+    await stopSpeech("system_audio");
     const track = trackRef.current;
     const capture = captureRef.current;
     if (!track && !capture) return;
@@ -204,16 +408,22 @@ const SystemAudioCaptureBridge = React.forwardRef<SystemAudioCaptureHandle, {
         throw error;
       }
     },
-    stop: () => stop()
-  }), [room]);
+    stop: () => stop(),
+    prepareSpeech,
+    startSpeech,
+    stopSpeech
+  }), [room, roomId, getEventTicket]);
 
   useEffect(() => {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
-      void stop().catch((error: unknown) => onErrorRef.current(error));
+      void Promise.all([
+        stop().catch((error: unknown) => onErrorRef.current(error)),
+        stopSpeech("microphone").catch((error: unknown) => onErrorRef.current(error))
+      ]);
     };
-  }, [room]);
+  }, [room, roomId]);
 
   return null;
 });
@@ -357,32 +567,6 @@ function MeetingMediaControls({
   );
 }
 
-const documentStatusLabels: Record<string, string> = {
-  PENDING_UPLOAD: "Chờ tải lên",
-  FINALIZING: "Đang xác nhận tệp",
-  QUEUED: "Đang chờ xử lý",
-  SCANNING: "Đang quét bảo mật",
-  EXTRACTING: "Đang trích xuất văn bản",
-  TRANSLATING: "Đang dịch",
-  COMPLETED: "Hoàn tất",
-  FAILED: "Thất bại",
-  QUARANTINED: "Đã cách ly",
-  DELETED: "Đã xóa"
-};
-const documentErrorMessages: Record<string, string> = {
-  PROVIDER_NOT_CONFIGURED: "Chưa cấu hình API key của nhà cung cấp dịch.",
-  PROVIDER_UNAVAILABLE: "Nhà cung cấp dịch hiện không khả dụng.",
-  TIMEOUT: "Yêu cầu dịch đã hết thời gian chờ.",
-  MALWARE_DETECTED: "Tệp bị cách ly do phát hiện nội dung độc hại.",
-  CLAMAV_SCAN_FAILED: "Không thể kiểm tra an toàn tệp; tệp không được xử lý.",
-  NO_TEXT: "Không tìm thấy văn bản có thể trích xuất trong tệp.",
-  DOCUMENT_PARSE_FAILED: "Không thể trích xuất văn bản từ tệp.",
-  DOCUMENT_TRANSLATION_LIMIT: "Tệp có quá nhiều nội dung hoặc ô văn bản vượt giới hạn dịch.",
-  DOCUMENT_TRANSLATION_FAILED: "Dịch tài liệu thất bại do lỗi xử lý hoặc dịch vụ dịch.",
-  DOCUMENT_FAILED: "Không thể xử lý tệp. Hãy thử lại hoặc chuyển sang PDF/DOCX khác.",
-  FILE_TOO_LARGE: "Tệp vượt quá dung lượng cho phép.",
-  FILE_VALIDATION_FAILED: "Tệp tải lên không hợp lệ."
-};
 function App() {
   const [user, setUser] = useState<User | null>(null);
   const [csrf, setCsrf] = useState("");
@@ -423,8 +607,6 @@ function App() {
   const [roomLocked, setRoomLocked] = useState(false);
   const [sttConsent, setSttConsent] = useState(false);
   const [systemAudioConsent, setSystemAudioConsent] = useState(false);
-  const [noiseFilterEnabled, setNoiseFilterEnabled] = useState(false);
-  const [noiseFilterSaving, setNoiseFilterSaving] = useState(false);
   const [systemAudioSaving, setSystemAudioSaving] = useState(false);
   const [speechToggleSaving, setSpeechToggleSaving] = useState(false);
   const [meetingSourceLanguage, setMeetingSourceLanguage] = useState("auto");
@@ -460,9 +642,6 @@ function App() {
   const [dismissedLobbyMemberIds, setDismissedLobbyMemberIds] = useState<string[]>([]);
   const [roomMembers, setRoomMembers] = useState<Array<{ userId: string; role: string }>>([]);
   const [inviteLink, setInviteLink] = useState("");
-  const [targetFileLanguage, setTargetFileLanguage] = useState("vi");
-  const [documentJob, setDocumentJob] = useState<{ id: string; status: string; progress: number; errorCode?: string | null } | null>(null);
-  const [documentFile, setDocumentFile] = useState<File | null>(null);
   const [sourceLanguages, setSourceLanguages] = useState<Array<{ code: string; name: string }>>([]);
   const [targetLanguages, setTargetLanguages] = useState<Array<{ code: string; name: string }>>([]);
   const [translationProvider, setTranslationProvider] = useState("gemini");
@@ -471,12 +650,19 @@ function App() {
   const [history, setHistory] = useState<TranslationRecord[]>([]);
   const [historyLoading, setHistoryLoading] = useState(false);
   const [accountPassword, setAccountPassword] = useState("");
-  const pollRef = useRef<number | undefined>(undefined);
   const roomChatFeedRef = useRef<HTMLDivElement | null>(null);
   const chatUserScrolledUpRef = useRef(false);
   const chatPrependPositionRef = useRef<{ scrollHeight: number; scrollTop: number } | null>(null);
   const chatComposerRef = useRef<HTMLTextAreaElement | null>(null);
-  const systemAudioCaptureRef = useRef<SystemAudioCaptureHandle | null>(null);
+  const systemAudioCaptureRef = useRef<RoomAudioCaptureHandle | null>(null);
+  const sttConsentRef = useRef(sttConsent);
+  const systemAudioConsentRef = useRef(systemAudioConsent);
+  const microphoneEnabledRef = useRef(microphoneEnabled);
+  const callConnectedRef = useRef(callConnected);
+  sttConsentRef.current = sttConsent;
+  systemAudioConsentRef.current = systemAudioConsent;
+  microphoneEnabledRef.current = microphoneEnabled;
+  callConnectedRef.current = callConnected;
   const meetingResizeRef = useRef<{ pointerId: number; axis: "x" | "y"; bounds: DOMRect } | null>(null);
   const chatSendingRef = useRef(false);
   const csrfRefreshRef = useRef<Promise<string> | null>(null);
@@ -590,8 +776,14 @@ function App() {
       response = await send(await refreshCsrfToken());
       data = await readResponse(response);
     }
+
     if (!response.ok) throw new Error(data.error?.message || `Request failed (${response.status})`);
     return data;
+  }
+
+  async function getRoomEventTicket(roomId: string): Promise<string> {
+    const result = await request<{ ticket: string }>(`/rooms/${roomId}/events-ticket`, { method: "POST" });
+    return result.ticket;
   }
 
   async function refreshSession() {
@@ -637,14 +829,8 @@ function App() {
             ? current
             : result.targetLanguages[0]?.code || ""
         );
-        setTargetFileLanguage((current) =>
-          result.targetLanguages.some((language) => language.code === current)
-            ? current
-            : result.targetLanguages[0]?.code || ""
-        );
       })
       .catch((error) => setMessage(error instanceof Error ? error.message : "Không thể tải cấu hình dịch."));
-    return () => window.clearInterval(pollRef.current);
   }, []);
 
   useEffect(() => {
@@ -737,7 +923,21 @@ function App() {
             if (event.type === "realtime-enabled" || event.type === "realtime-disabled") {
               const realtimeEnabled = event.type === "realtime-enabled";
               setRoom((current) => current ? { ...current, realtimeEnabled } : current);
-              if (!realtimeEnabled) setRoomSpeechTranscripts([]);
+              const capture = systemAudioCaptureRef.current;
+              if (!realtimeEnabled) {
+                setRoomSpeechTranscripts([]);
+                void capture?.stopSpeech("microphone", false);
+                void capture?.stopSpeech("system_audio", false);
+              } else if (callConnectedRef.current) {
+                if (sttConsentRef.current && microphoneEnabledRef.current) {
+                  void capture?.startSpeech("microphone").catch((error: unknown) =>
+                    setMessage(error instanceof Error ? error.message : "Không thể khôi phục nhận dạng mic."));
+                }
+                if (systemAudioConsentRef.current) {
+                  void capture?.startSpeech("system_audio").catch((error: unknown) =>
+                    setMessage(error instanceof Error ? error.message : "Không thể khôi phục nhận dạng âm thanh hệ thống."));
+                }
+              }
               return;
             }
             if (event.type === "speech-error") {
@@ -751,11 +951,9 @@ function App() {
                 );
               }
               if (event.speakerId === user?.id) {
-                setMessage(event.code === "NOISE_FILTER_UNAVAILABLE"
-                  ? "Không thể khởi tạo bộ lọc nhiễu. Nhận dạng âm thanh đã bị dừng để không xử lý âm thanh chưa lọc."
-                  : event.code === "PROVIDER_NOT_CONFIGURED"
-                    ? "Chưa cấu hình dịch vụ cần thiết để gửi tin nhắn giọng nói."
-                    : "Không thể gửi tin nhắn nhận dạng giọng nói. Hãy thử nhắn lại bằng văn bản.");
+                setMessage(event.code === "PROVIDER_NOT_CONFIGURED"
+                  ? "Chưa cấu hình dịch vụ cần thiết để gửi tin nhắn giọng nói."
+                  : "Không thể gửi tin nhắn nhận dạng giọng nói. Hãy thử nhắn lại bằng văn bản.");
               }
               return;
             }
@@ -1110,7 +1308,6 @@ function App() {
         languagePreferencesSet: boolean;
         preferredLanguage: string | null;
         realtimeAvailable: boolean;
-        noiseFilterEnabled: boolean;
         members: Array<{ userId: string; role: string }>;
       }>(`/rooms/${roomId}`);
       if (!roomDetails.preferredLanguage && !roomDetails.languagePreferencesSet) {
@@ -1146,7 +1343,6 @@ function App() {
       setRoomSettingsOpen(false);
       setSttConsent(false);
       setSystemAudioConsent(false);
-      setNoiseFilterEnabled(roomDetails.noiseFilterEnabled);
       setMeetingSourceLanguage(roomDetails.sourceLanguage || "auto");
       setMeetingTargetLanguage(roomDetails.targetLanguage);
       setRealtimeAvailable(roomDetails.realtimeAvailable);
@@ -1432,18 +1628,14 @@ function App() {
     systemAudioConsent?: boolean;
     sourceLanguage?: string;
     targetLanguage?: string;
-    noiseFilterEnabled?: boolean;
   }): Promise<boolean> {
     const updatesLanguage = changes.sourceLanguage !== undefined || changes.targetLanguage !== undefined;
-    const updatesNoiseFilter = changes.noiseFilterEnabled !== undefined;
     if (!room || (updatesLanguage && languageSaving)) return false;
     if (updatesLanguage) setLanguageSaving(true);
-    if (updatesNoiseFilter) setNoiseFilterSaving(true);
     try {
       const updated = await request<{
         sttConsent: boolean;
         systemAudioConsent: boolean;
-        noiseFilterEnabled: boolean;
         sourceLanguage: string | null;
         targetLanguage: string;
         realtimeEnabled: boolean;
@@ -1453,7 +1645,6 @@ function App() {
       });
       setSttConsent(updated.sttConsent);
       setSystemAudioConsent(updated.systemAudioConsent);
-      setNoiseFilterEnabled(updated.noiseFilterEnabled);
       setMeetingSourceLanguage(updated.sourceLanguage || "auto");
       setMeetingTargetLanguage(updated.targetLanguage);
       setRoom((current) => current ? { ...current, realtimeEnabled: updated.realtimeEnabled } : current);
@@ -1467,18 +1658,31 @@ function App() {
           current.filter((item) => item.speakerId !== user.id || item.audioSource !== "system_audio")
         );
       }
+      if (updatesLanguage && updated.realtimeEnabled) {
+        const capture = systemAudioCaptureRef.current;
+        try {
+          if (updated.sttConsent && callConnected && microphoneEnabled) {
+            await capture?.stopSpeech("microphone", false);
+            await capture?.startSpeech("microphone");
+          }
+          if (updated.systemAudioConsent) {
+            await capture?.stopSpeech("system_audio", false);
+            await capture?.startSpeech("system_audio");
+          }
+        } catch (error) {
+          setMessage(error instanceof Error ? error.message : "Không thể khởi động lại nhận dạng giọng nói.");
+          return true;
+        }
+      }
       setMessage(updatesLanguage
         ? "Đã lưu ngôn ngữ của bạn cho phòng."
-        : updatesNoiseFilter
-          ? "Đã cập nhật bộ lọc nhiễu cho nhận dạng giọng nói."
-          : "Đã cập nhật tùy chọn quyền riêng tư.");
+        : "Đã cập nhật tùy chọn quyền riêng tư.");
       return true;
     } catch (error) {
       setMessage(error instanceof Error ? error.message : "Không thể cập nhật tùy chọn phòng.");
       return false;
     } finally {
       if (updatesLanguage) setLanguageSaving(false);
-      if (updatesNoiseFilter) setNoiseFilterSaving(false);
     }
   }
 
@@ -1503,21 +1707,31 @@ function App() {
 
   async function toggleSpeechRecognition() {
     if (!room || !callConnected || !microphoneEnabled || speechToggleSaving) return;
-    const roomId = room.id;
     setSpeechToggleSaving(true);
+    const capture = systemAudioCaptureRef.current;
     try {
       const enabled = !sttConsent;
-      const preferences = await request<{ sttConsent: boolean }>(`/rooms/${roomId}/preferences`, {
-        method: "PATCH",
-        body: JSON.stringify({ sttConsent: enabled })
-      });
-      setSttConsent(preferences.sttConsent);
-      if (!preferences.sttConsent && user) {
-        setRoomSpeechTranscripts((current) =>
-          current.filter((item) => item.speakerId !== user.id || item.audioSource !== "microphone")
-        );
+      if (enabled) {
+        if (!capture) throw new Error("Audio capture is not ready.");
+        await capture.prepareSpeech("microphone");
+        const saved = await updateRoomPreferences({ sttConsent: true });
+        if (!saved) {
+          await capture.stopSpeech("microphone");
+          return;
+        }
+        try {
+          await capture.startSpeech("microphone");
+        } catch (error) {
+          await updateRoomPreferences({ sttConsent: false });
+          await capture.stopSpeech("microphone");
+          throw error;
+        }
+      } else {
+        await capture?.stopSpeech("microphone");
+        const saved = await updateRoomPreferences({ sttConsent: false });
+        if (!saved) return;
       }
-      setMessage(preferences.sttConsent
+      setMessage(enabled
         ? "Đã bật nhận dạng giọng nói từ mic của bạn và tự động bật xử lý realtime cho phòng."
         : "Đã rút đồng ý nhận dạng giọng nói.");
     } catch (error) {
@@ -1531,6 +1745,8 @@ function App() {
     setMicrophoneEnabled(enabled);
     if (enabled || !room || !sttConsent) return;
     setSttConsent(false);
+    void systemAudioCaptureRef.current?.stopSpeech("microphone").catch((error: unknown) =>
+      setMessage(error instanceof Error ? error.message : "Không thể dừng nhận dạng mic."));
     setRoomSpeechTranscripts((current) =>
       current.filter((item) => item.speakerId !== user?.id || item.audioSource !== "microphone")
     );
@@ -1538,12 +1754,15 @@ function App() {
   }
 
   async function handleSystemAudioEnded() {
+    await systemAudioCaptureRef.current?.stopSpeech("system_audio");
     const updated = await updateRoomPreferences({ systemAudioConsent: false });
     setSystemAudioConsent(false);
     if (updated) setMessage("Chia sẻ âm thanh hệ thống đã kết thúc.");
   }
 
   async function handleCallDisconnected() {
+    await systemAudioCaptureRef.current?.stopSpeech("microphone");
+    await systemAudioCaptureRef.current?.stop();
     setCallConnected(false);
     setMicrophoneEnabled(false);
     setCameraEnabled(false);
@@ -1567,6 +1786,7 @@ function App() {
     setSystemAudioSaving(true);
     try {
       if (systemAudioConsent) {
+        await capture.stopSpeech("system_audio");
         const revoked = await updateRoomPreferences({ systemAudioConsent: false });
         await capture.stop();
         setSystemAudioConsent(false);
@@ -1576,10 +1796,20 @@ function App() {
       }
 
       await capture.start();
+      await capture.prepareSpeech("system_audio");
       const consentGranted = await updateRoomPreferences({ systemAudioConsent: true });
       if (!consentGranted) {
+        await capture.stopSpeech("system_audio");
         await capture.stop();
         return;
+      }
+      try {
+        await capture.startSpeech("system_audio");
+      } catch (error) {
+        await updateRoomPreferences({ systemAudioConsent: false });
+        await capture.stopSpeech("system_audio");
+        await capture.stop();
+        throw error;
       }
       setMessage("Đã bật nhận diện âm thanh hệ thống và tự động bật xử lý realtime cho phòng.");
     } catch (error) {
@@ -1613,66 +1843,6 @@ function App() {
       setMessage(error instanceof Error ? error.message : "Không thể cập nhật nhận dạng cho phòng.");
     } finally {
       setSpeechToggleSaving(false);
-    }
-  }
-
-  async function uploadDocument() {
-    if (!documentFile) return;
-    setBusy(true);
-    setMessage("");
-    try {
-      const created = await request<{ id: string; uploadUrl: string; uploadFields: Record<string, string>; objectKey: string }>("/documents", {
-        method: "POST",
-        body: JSON.stringify({
-          filename: documentFile.name,
-          sourceLanguage,
-          targetLanguage: targetFileLanguage
-        })
-      });
-      setDocumentJob({ id: created.id, status: "PENDING_UPLOAD", progress: 0 });
-      const form = new FormData();
-      for (const [key, value] of Object.entries(created.uploadFields)) form.append(key, value);
-      form.append("file", documentFile);
-      const upload = await fetch(created.uploadUrl, { method: "POST", body: form });
-      if (!upload.ok) throw new Error("Tải tệp lên kho riêng tư thất bại.");
-      const completed = await request<{ status: string }>(`/documents/${created.id}/complete-upload`, { method: "POST" });
-      setDocumentJob({ id: created.id, status: completed.status, progress: 0 });
-      pollRef.current = window.setInterval(async () => {
-        try {
-          const current = await request<{ id: string; status: string; progress: number; errorCode?: string | null }>(`/documents/${created.id}`);
-          setDocumentJob(current);
-          if (["COMPLETED", "FAILED", "QUARANTINED", "DELETED"].includes(current.status)) {
-            window.clearInterval(pollRef.current);
-          }
-        } catch {
-          window.clearInterval(pollRef.current);
-        }
-      }, 2000);
-    } catch (error) {
-      setMessage(error instanceof Error ? error.message : "Không thể xử lý tài liệu.");
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  async function downloadDocument() {
-    if (!documentJob) return;
-    try {
-      const result = await request<{ downloadUrl: string }>(`/documents/${documentJob.id}/result`);
-      window.location.assign(result.downloadUrl);
-    } catch (error) {
-      setMessage(error instanceof Error ? error.message : "Không thể tải kết quả.");
-    }
-  }
-
-  async function deleteDocument() {
-    if (!documentJob || !window.confirm("Xóa công việc và các tệp của tài liệu này?")) return;
-    try {
-      await request(`/documents/${documentJob.id}`, { method: "DELETE" });
-      setDocumentJob(null);
-      setMessage("Đã xóa tài liệu và kết quả.");
-    } catch (error) {
-      setMessage(error instanceof Error ? error.message : "Không thể xóa tài liệu.");
     }
   }
 
@@ -1755,7 +1925,6 @@ function App() {
     setCallConnected(false);
     setSttConsent(false);
     setSystemAudioConsent(false);
-    setNoiseFilterEnabled(false);
     setCameraEnabled(false);
     setWaitingRoomId("");
     setPendingMembers([]);
@@ -1877,7 +2046,6 @@ function App() {
         <div className="brand"><span className="brand-icon">T</span><span>Trans Meet</span></div>
         <div className="nav-label">WORKSPACE</div>
         <button className={page === "translate" ? "nav-item active" : "nav-item"} onClick={() => setPage("translate")}><MessageSquareText size={18} /><span>Dịch tin nhắn</span></button>
-        <button className={page === "documents" ? "nav-item active" : "nav-item"} onClick={() => setPage("documents")}><CalendarDays size={18} /><span>Tài liệu</span></button>
         <button className={page === "history" ? "nav-item active" : "nav-item"} onClick={() => setPage("history")}><Eye size={18} /><span>Lịch sử</span></button>
         <button className={page === "meeting" || page === "rooms" || page === "room-history" ? "nav-item active" : "nav-item"} onClick={() => setPage("rooms")}><Video size={18} /><span>Phòng họp</span></button>
         <div className="sidebar-spacer" />
@@ -1945,7 +2113,7 @@ function App() {
         <header className="topbar">
           <div>
             <span className="eyebrow">TRANS MEET / WORKSPACE</span>
-            <h1>{page === "translate" ? "Dịch tin nhắn" : page === "documents" ? "Dịch tài liệu" : page === "history" ? "Lịch sử dịch" : page === "settings" ? "Tài khoản & bảo mật" : page === "meeting" ? "Phòng họp" : page === "room-history" ? "Nội dung cuộc họp" : "Cuộc họp"}</h1>
+            <h1>{page === "translate" ? "Dịch tin nhắn" : page === "history" ? "Lịch sử dịch" : page === "settings" ? "Tài khoản & bảo mật" : page === "meeting" ? "Phòng họp" : page === "room-history" ? "Nội dung cuộc họp" : "Cuộc họp"}</h1>
             {(page === "rooms" || page === "room-history") && <p className="workspace-subtitle">Quản lý và tạo các cuộc họp trực tuyến của bạn.</p>}
           </div>
           <div className="secure-pill"><span /> Phiên được bảo vệ</div>
@@ -1960,7 +2128,6 @@ function App() {
           <div className="translation-grid"><label className="text-panel"><span>VĂN BẢN GỐC <small>{input.length}/20.000</small></span><textarea value={input} maxLength={20000} onChange={(event) => setInput(event.target.value)} placeholder="Nhập hoặc dán tin nhắn cần dịch..." /><div className="panel-foot">Không tự đồng bộ với ứng dụng chat bên ngoài.</div></label><label className="text-panel result-panel"><span>BẢN DỊCH</span><div className="result-text">{translated || <span className="muted">Bản dịch sẽ xuất hiện ở đây.</span>}</div><div className="panel-foot">{translated && <button className="text-button" onClick={() => void navigator.clipboard.writeText(translated)}>Sao chép</button>}</div></label></div>
           <div className="form-actions"><label className="check"><input type="checkbox" checked={saveHistory} onChange={(event) => setSaveHistory(event.target.checked)} /> Lưu lịch sử bản dịch</label><button className="button primary" disabled={!input.trim() || busy} onClick={() => void translate()}>{busy ? "Đang dịch…" : "Dịch văn bản"} <span>→</span></button></div>
         </section>}
-        {page === "documents" && <section className="content-card narrow"><span className="section-kicker">TÀI LIỆU</span><h2>Dịch tệp riêng tư</h2><p>Hỗ trợ PDF có lớp văn bản hoặc PDF quét bằng OCR, DOCX và XLSX, tối đa 20 MiB. Bảng tính XLSX giữ nguyên bố cục, kiểu ô và công thức; PDF/DOCX được xuất thành DOCX.</p><div className="drop-zone"><input type="file" accept=".pdf,.docx,.xlsx,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" onChange={(event) => setDocumentFile(event.target.files?.[0] || null)} /><strong>{documentFile?.name || "Chọn một tệp PDF, DOCX hoặc XLSX"}</strong><span>PDF có lớp văn bản hoặc PDF scan được hỗ trợ OCR</span></div><label className="inline-label">Dịch sang<select value={targetFileLanguage} onChange={(event) => setTargetFileLanguage(event.target.value)}>{targetLanguages.map((language) => <option key={language.code} value={language.code}>{language.name}</option>)}</select></label><button className="button primary" disabled={!documentFile || busy} onClick={() => void uploadDocument()}>{busy ? "Đang tải…" : "Tải lên và dịch"} <span>→</span></button>{documentJob && <div className="job-card"><strong>{documentStatusLabels[documentJob.status] || documentJob.status}</strong><span>{documentJob.progress}%</span>{documentJob.errorCode && <small>{documentErrorMessages[documentJob.errorCode] || "Không thể xử lý tệp này."}</small>}<div className="progress"><i style={{ width: `${documentJob.progress}%` }} /></div>{documentJob.status === "COMPLETED" && <button className="button secondary" onClick={() => void downloadDocument()}>Tải tệp kết quả</button>}<button className="button danger" onClick={() => void deleteDocument()}>Xóa tài liệu</button></div>}</section>}
         {page === "rooms" && <section className="content-card rooms-card">
           <div className="room-actions-grid">
             <section className="room-action-card">
@@ -2197,19 +2364,6 @@ function App() {
                 >{speechToggleSaving ? "Đang cập nhật…" : room.realtimeEnabled ? "Tắt nhận dạng cho phòng" : "Bật nhận dạng cho phòng"}</button>
                 {!realtimeAvailable && !room.realtimeEnabled && <span className="room-settings-empty">Chưa cấu hình Gemini API key.</span>}
               </section>}
-              <section className="room-realtime-setting">
-                <strong>Lọc nhiễu khi nhận dạng</strong>
-                <p>Giảm tạp âm cho âm thanh mic và âm thanh hệ thống trước khi gửi tới dịch vụ nhận dạng. Không thay đổi âm thanh cuộc gọi; giọng nói nền khác có thể không được loại bỏ hoàn toàn.</p>
-                <label className="room-noise-filter-toggle">
-                  <input
-                    type="checkbox"
-                    checked={noiseFilterEnabled}
-                    disabled={noiseFilterSaving}
-                    onChange={(event) => void updateRoomPreferences({ noiseFilterEnabled: event.target.checked })}
-                  />
-                  <span>{noiseFilterSaving ? "Đang cập nhật…" : noiseFilterEnabled ? "Đang bật" : "Đang tắt"}</span>
-                </label>
-              </section>
               {isRoomHost && <div className="room-admin">
                 <section>
                   <strong>Yêu cầu đang chờ ({pendingMembers.length})</strong>
@@ -2258,8 +2412,10 @@ function App() {
                   onConnected={() => setCallConnected(true)}
                   onDisconnected={() => void handleCallDisconnected()}
                 >
-                  <SystemAudioCaptureBridge
+                  <RoomAudioCaptureBridge
                     ref={systemAudioCaptureRef}
+                    roomId={room?.id || ""}
+                    getEventTicket={getRoomEventTicket}
                     onEnded={() => void handleSystemAudioEnded()}
                     onError={(error) => setMessage(error instanceof Error ? error.message : "Không thể dừng chia sẻ âm thanh hệ thống.")}
                   />

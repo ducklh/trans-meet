@@ -6,12 +6,11 @@ server:
     session:
       timeout: 0
 spring:
+  profiles:
+    default: local
   application:
     name: trans-meet-api
   datasource:
-    url: ${SPRING_DATASOURCE_URL:jdbc:postgresql://localhost:5432/transmeet}
-    username: ${SPRING_DATASOURCE_USERNAME:transmeet}
-    password: ${SPRING_DATASOURCE_PASSWORD:local-only-db-password}
     hikari:
       maximum-pool-size: ${DB_POOL_SIZE:20}
   jpa:
@@ -24,13 +23,13 @@ spring:
         globally_quoted_identifiers: true
   flyway:
     enabled: true
-    baseline-on-migrate: true
-    baseline-version: 20261207000000
-    baseline-description: existing-prisma-schema
-    locations: classpath:db/migration
-  data:
+    baseline-on-migrate: false
+    locations: classpath:db/migration/mysql
+  cache:
+    type: redis
     redis:
-      url: ${REDIS_URL:redis://localhost:6379}
+      time-to-live: ${CACHE_TTL:10m}
+      cache-null-values: false
   servlet:
     multipart:
       max-file-size: 20MB
@@ -54,29 +53,17 @@ transmeet:
   cookie-name: ${SESSION_COOKIE_NAME:transmeet}
   session-hours: 12
   idle-hours: 2
-  minio:
-    endpoint: ${MINIO_ENDPOINT:http://localhost:9000}
-    public-endpoint: ${MINIO_PUBLIC_ENDPOINT:http://localhost:9000}
-    access-key: ${MINIO_ACCESS_KEY:local-minio-access}
-    secret-key: ${MINIO_SECRET_KEY:local-only-minio-secret}
-    bucket: ${MINIO_BUCKET:trans-meet}
   livekit:
     internal-url: ${LIVEKIT_INTERNAL_URL:http://localhost:7880}
     public-url: ${LIVEKIT_URL:ws://localhost:7880}
     api-key: ${LIVEKIT_API_KEY:devkey}
     api-secret: ${LIVEKIT_API_SECRET:secret}
-    agent-name: ${LIVEKIT_AGENT_NAME:transmeet-captions}
-  documents:
-    parser-url: ${PARSER_URL:http://document-parser:4100}
-    translator-url: ${DOCUMENT_TRANSLATOR_URL:http://python-document-translator:4200}
-    clamav-host: ${CLAMAV_HOST:clamav}
-    clamav-port: ${CLAMAV_PORT:3310}
-    queue-concurrency: ${DOCUMENT_QUEUE_CONCURRENCY:2}
   translation:
     provider: ${TRANSLATION_PROVIDER:gemini}
     glossary: ${TRANSLATION_GLOSSARY:[]}
     gemini-api-key: ${GEMINI_API_KEY:}
     gemini-model: ${GEMINI_MODEL:gemini-3.5-flash-lite}
+    gemini-stt-model: ${GEMINI_STT_MODEL:gemini-3.5-transcribe-live}
     google-api-key: ${GOOGLE_TRANSLATE_API_KEY:}
     google-model: ${GOOGLE_TRANSLATE_MODEL:v2}
     google-apps-script-url: ${GOOGLE_APPS_SCRIPT_URL:}
@@ -85,7 +72,6 @@ transmeet:
   codespaces:
     name: ${CODESPACE_NAME:}
     domain: ${GITHUB_CODESPACES_PORT_FORWARDING_DOMAIN:}
-  internal-token: ${INTERNAL_API_TOKEN:}
   trusted-proxy-cidrs: ${TRUSTED_PROXY_CIDRS:}
   bootstrap-admin-email: ${ADMIN_BOOTSTRAP_EMAIL:}
   bootstrap-admin-password: ${ADMIN_BOOTSTRAP_PASSWORD:}

@@ -7,9 +7,9 @@ import static org.mockito.Mockito.when;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import io.transmeet.config.TransMeetProperties;
-import io.transmeet.entity.SessionEntity;
 import io.transmeet.entity.UserEntity;
 import io.transmeet.service.AuthService;
+import io.transmeet.service.AuthSession;
 import io.transmeet.service.SessionContext;
 import jakarta.servlet.FilterChain;
 import org.junit.jupiter.api.Test;
@@ -20,7 +20,7 @@ class AdminRequestSecurityTest {
     @Test
     void adminMutationRequiresCsrfToken() throws Exception {
         AuthService auth = mock(AuthService.class);
-        SessionEntity session = new SessionEntity();
+        AuthSession session = new AuthSession();
         session.csrfHash = AuthService.hash("expected-token");
         UserEntity user = new UserEntity();
         when(auth.resolveSession(org.mockito.ArgumentMatchers.any())).thenReturn(new SessionContext(session, user));
@@ -37,7 +37,7 @@ class AdminRequestSecurityTest {
     @Test
     void adminMutationRejectsUntrustedOriginEvenWithValidCsrf() throws Exception {
         AuthService auth = mock(AuthService.class);
-        SessionEntity session = new SessionEntity();
+        AuthSession session = new AuthSession();
         session.csrfHash = AuthService.hash("expected-token");
         UserEntity user = new UserEntity();
         when(auth.resolveSession(org.mockito.ArgumentMatchers.any())).thenReturn(new SessionContext(session, user));
@@ -54,7 +54,7 @@ class AdminRequestSecurityTest {
     @Test
     void codespacesAdminDevOriginIsAllowedOnlyAsSameOrigin() throws Exception {
         AuthService auth = mock(AuthService.class);
-        SessionEntity session = new SessionEntity();
+        AuthSession session = new AuthSession();
         session.csrfHash = AuthService.hash("expected-token");
         UserEntity user = new UserEntity();
         when(auth.resolveSession(org.mockito.ArgumentMatchers.any())).thenReturn(new SessionContext(session, user));
@@ -86,8 +86,8 @@ class AdminRequestSecurityTest {
     private static TransMeetProperties properties(boolean codespaces) {
         return new TransMeetProperties(
                 "http://localhost:3000", "http://localhost:3001", false, "transmeet", 12, 2,
-                null, null, null, null,
+                null, null,
                 codespaces ? new TransMeetProperties.Codespaces("unit", "github.dev") : null,
-                "internal", "", "", "");
+                "", "", "");
     }
 }

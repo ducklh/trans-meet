@@ -37,12 +37,11 @@ services:
       - path: .env
         required: false
     environment:
-      SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/transmeet
+      SPRING_PROFILES_ACTIVE: ${SPRING_PROFILES_ACTIVE:-local}
+      SPRING_DATASOURCE_URL: jdbc:mysql://mysql:3306/transmeet?useUnicode=true&characterEncoding=utf8&connectionTimeZone=UTC
       SPRING_DATASOURCE_USERNAME: transmeet
-      SPRING_DATASOURCE_PASSWORD: ${POSTGRES_PASSWORD:-local-only-db-password}
+      SPRING_DATASOURCE_PASSWORD: ${MYSQL_PASSWORD:-local-only-db-password}
       REDIS_URL: redis://redis:6379
-      MINIO_ENDPOINT: http://minio:9000
-      MINIO_PUBLIC_ENDPOINT: ${MINIO_PUBLIC_ENDPOINT:-http://localhost:9000}
       LIVEKIT_INTERNAL_URL: http://livekit:7880
       CODESPACE_NAME: ${CODESPACE_NAME:-}
       GITHUB_CODESPACES_PORT_FORWARDING_DOMAIN: ${GITHUB_CODESPACES_PORT_FORWARDING_DOMAIN:-}
@@ -50,7 +49,6 @@ services:
       ADMIN_BOOTSTRAP_EMAIL: ${ADMIN_BOOTSTRAP_EMAIL:-}
       ADMIN_BOOTSTRAP_PASSWORD: ${ADMIN_BOOTSTRAP_PASSWORD:-}
       TRUSTED_PROXY_CIDRS: ${TRUSTED_PROXY_CIDRS:-172.29.250.3/32,172.29.250.4/32}
-      INTERNAL_API_TOKEN: ${INTERNAL_API_TOKEN:-local-only-change-before-deploy}
       SMTP_HOST: mailpit
       PORT: 4000
     ports:
@@ -59,15 +57,10 @@ services:
       default: {}
       admin_proxy_internal:
         ipv4_address: 172.29.250.2
-      parser_internal: {}
     depends_on:
-      postgres:
+      mysql:
         condition: service_healthy
       redis:
-        condition: service_healthy
-      minio:
-        condition: service_healthy
-      python-document-translator:
         condition: service_healthy
     healthcheck:
       test: ["CMD", "curl", "--fail", "--silent", "http://127.0.0.1:4000/health/ready"]
@@ -76,103 +69,17 @@ services:
       retries: 10
     restart: unless-stopped
 
-  agent:
-    build:
-      context: .
-      dockerfile: apps/agent/Dockerfile
-    env_file:
-      - path: .env
-        required: false
+  mysql:
+    image: mysql:8.0.41
     environment:
-      REDIS_URL: redis://redis:6379
-      LIVEKIT_URL: ws://livekit:7880
-      LIVEKIT_API_KEY: ${LIVEKIT_API_KEY:-devkey}
-      LIVEKIT_API_SECRET: ${LIVEKIT_API_SECRET:-secret}
-      LIVEKIT_AGENT_NAME: ${LIVEKIT_AGENT_NAME:-transmeet-captions}
-      API_INTERNAL_URL: http://api:4000
-      INTERNAL_API_TOKEN: ${INTERNAL_API_TOKEN:-local-only-change-before-deploy}
-    depends_on:
-      api:
-        condition: service_healthy
-      redis:
-        condition: service_healthy
-      livekit:
-        condition: service_started
-    restart: unless-stopped
-
-  document-parser:
-    build:
-      context: .
-      dockerfile: apps/parser/Dockerfile
-    networks:
-      - parser_internal
-    read_only: true
-    tmpfs:
-      - /tmp:size=32m,noexec,nosuid
-    cap_drop: ["ALL"]
-    security_opt:
-      - no-new-privileges:true
-    pids_limit: 64
-    mem_limit: 512m
-    cpus: 1.0
-    healthcheck:
-      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:4100/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
-      interval: 10s
-      timeout: 3s
-      retries: 10
-    restart: unless-stopped
-
-  python-document-translator:
-    build:
-      context: .
-      dockerfile: apps/python-document-translator/Dockerfile
-    env_file:
-      - path: .env
-        required: false
-    environment:
-      INTERNAL_API_TOKEN: ${INTERNAL_API_TOKEN:-local-only-change-before-deploy}
-      GOOGLE_APPS_SCRIPT_URL: ${GOOGLE_APPS_SCRIPT_URL:-}
-      GOOGLE_APPS_SCRIPT_TOKEN: ${GOOGLE_APPS_SCRIPT_TOKEN:-}
-    networks:
-      parser_internal:
-        aliases:
-          - python-document-translator
-    read_only: true
-    tmpfs:
-      - /tmp:rw,size=64m
-    cap_drop: ["ALL"]
-    security_opt:
-      - no-new-privileges:true
-    pids_limit: 128
-    mem_limit: 1g
-    cpus: 2.0
-    healthcheck:
-      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:4200/health', timeout=3)"]
-      interval: 10s
-      timeout: 3s
-      retries: 10
-    restart: unless-stopped
-
-  clamav:
-    image: clamav/clamav:1.4.3
-    platform: linux/amd64
-    healthcheck:
-      test: ["CMD-SHELL", "echo PING | nc -w 2 127.0.0.1 3310 | grep -q PONG"]
-      interval: 30s
-      timeout: 5s
-      retries: 10
-    restart: unless-stopped
-
-  postgres:
-    image: postgres:17.6-alpine
-    environment:
-      POSTGRES_USER: transmeet
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-local-only-db-password}
-      POSTGRES_DB: transmeet
+      MYSQL_DATABASE: transmeet
+      MYSQL_USER: transmeet
+      MYSQL_PASSWORD: ${MYSQL_PASSWORD:-local-only-db-password}
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:-local-only-root-password}
     volumes:
-      - postgres_data:/var/lib/postgresql/data
+      - mysql_data:/var/lib/mysql
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U transmeet -d transmeet"]
+      test: ["CMD", "mysqladmin", "ping", "--host=127.0.0.1", "--silent"]
       interval: 5s
       timeout: 3s
       retries: 15
@@ -188,23 +95,6 @@ services:
       interval: 5s
       timeout: 3s
       retries: 15
-    restart: unless-stopped
-
-  minio:
-    image: bitnamilegacy/minio:2025.4.22
-    environment:
-      MINIO_ROOT_USER: ${MINIO_ACCESS_KEY:-local-minio-access}
-      MINIO_ROOT_PASSWORD: ${MINIO_SECRET_KEY:-local-only-minio-secret}
-    volumes:
-      - minio_data:/bitnami/minio/data
-    ports:
-      - "9000:9000"
-      - "9001:9001"
-    healthcheck:
-      test: ["CMD", "mc", "ready", "local"]
-      interval: 10s
-      timeout: 5s
-      retries: 10
     restart: unless-stopped
 
   mailpit:
@@ -233,13 +123,10 @@ services:
     restart: unless-stopped
 
 volumes:
-  postgres_data:
+  mysql_data:
   redis_data:
-  minio_data:
 
 networks:
-  parser_internal:
-    internal: true
   admin_proxy_internal:
     ipam:
       config:

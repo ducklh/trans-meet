@@ -3,13 +3,11 @@ package io.transmeet.service;
 import io.transmeet.entity.AuditEventEntity;
 import io.transmeet.entity.IpPolicyEntity;
 import io.transmeet.entity.SensitiveTermEntity;
-import io.transmeet.entity.SessionEntity;
 import io.transmeet.entity.UserEntity;
 import io.transmeet.exception.ApiException;
 import io.transmeet.repository.AuditEventRepository;
 import io.transmeet.repository.IpPolicyRepository;
 import io.transmeet.repository.SensitiveTermRepository;
-import io.transmeet.repository.SessionRepository;
 import io.transmeet.repository.UserRepository;
 import jakarta.servlet.http.HttpServletRequest;
 import java.time.LocalDateTime;
@@ -29,7 +27,7 @@ import org.springframework.transaction.annotation.Transactional;
 public class AdminService {
     private final AuthService auth;
     private final UserRepository users;
-    private final SessionRepository sessions;
+    private final AuthSessionStore sessions;
     private final AuditEventRepository auditEvents;
     private final IpPolicyRepository ipPolicies;
     private final SensitiveTermRepository sensitiveTerms;
@@ -40,7 +38,7 @@ public class AdminService {
     public AdminService(
             AuthService auth,
             UserRepository users,
-            SessionRepository sessions,
+            AuthSessionStore sessions,
             AuditEventRepository auditEvents,
             IpPolicyRepository ipPolicies,
             SensitiveTermRepository sensitiveTerms,
@@ -105,7 +103,7 @@ public class AdminService {
         audit.record(locked ? "admin.user.locked" : "admin.user.unlocked", admin.id, user.id);
         if (locked) {
             LocalDateTime now = AuthService.utcNow();
-            List<SessionEntity> activeSessions = sessions
+            List<AuthSession> activeSessions = sessions
                     .findByUserIdAndRevokedAtIsNullAndExpiresAtAfter(user.id, now);
             activeSessions.forEach(session -> session.revokedAt = now);
             sessions.saveAll(activeSessions);
@@ -120,11 +118,11 @@ public class AdminService {
         users.findById(userId)
                 .orElseThrow(() -> new ApiException(HttpStatus.NOT_FOUND, "NOT_FOUND", "User not found."));
         LocalDateTime now = AuthService.utcNow();
-        List<SessionEntity> activeSessions = sessions
+        List<AuthSession> activeSessions = sessions
                 .findByUserIdAndRevokedAtIsNullAndExpiresAtAfter(userId, now);
         boolean self = admin.id.equals(userId);
-        List<SessionEntity> revoked = new ArrayList<>();
-        for (SessionEntity session : activeSessions) {
+        List<AuthSession> revoked = new ArrayList<>();
+        for (AuthSession session : activeSessions) {
             if (!self || !session.id.equals(auth.resolveSession(request).session().id)) {
                 session.revokedAt = now;
                 revoked.add(session);

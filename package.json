@@ -4,13 +4,11 @@
   "workspaces": [
     "apps/web",
     "apps/admin",
-    "apps/agent",
-    "apps/parser",
     "packages/shared",
     "packages/translation-provider"
   ],
   "scripts": {
-    "build": "npm run build --workspace @trans-meet/shared && npm run build --workspace @trans-meet/translation-provider && npm run build --workspace @trans-meet/document-parser && npm run build --workspace @trans-meet/agent && npm run build --workspace @trans-meet/web && npm run build --workspace @trans-meet/admin",
+    "build": "npm run build --workspace @trans-meet/shared && npm run build --workspace @trans-meet/translation-provider && npm run build --workspace @trans-meet/web && npm run build --workspace @trans-meet/admin",
     "dev": "npm run dev --workspace @trans-meet/web",
     "dev:admin": "npm run dev --workspace @trans-meet/admin",
     "lint": "npm run lint --workspaces --if-present",

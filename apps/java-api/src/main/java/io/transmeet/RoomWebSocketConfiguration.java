@@ -40,11 +40,15 @@ import org.springframework.scheduling.annotation.EnableScheduling;
 @EnableScheduling
 class RoomWebSocketConfiguration implements WebSocketConfigurer {
     private final RoomWebSocketHandler handler;
+    private final RoomSpeechWebSocketHandler speechHandler;
     private final RoomWebSocketHandshakeInterceptor handshakeInterceptor;
 
     RoomWebSocketConfiguration(
-            RoomWebSocketHandler handler, RoomWebSocketHandshakeInterceptor handshakeInterceptor) {
+            RoomWebSocketHandler handler,
+            RoomSpeechWebSocketHandler speechHandler,
+            RoomWebSocketHandshakeInterceptor handshakeInterceptor) {
         this.handler = handler;
+        this.speechHandler = speechHandler;
         this.handshakeInterceptor = handshakeInterceptor;
     }
 
@@ -54,6 +58,10 @@ class RoomWebSocketConfiguration implements WebSocketConfigurer {
                 new org.springframework.web.socket.server.support.DefaultHandshakeHandler();
         handshakeHandler.setSupportedProtocols("trans-meet");
         registry.addHandler(handler, "/api/v1/rooms/{roomId}/events")
+                .addInterceptors(handshakeInterceptor)
+                .setAllowedOriginPatterns("*")
+                .setHandshakeHandler(handshakeHandler);
+        registry.addHandler(speechHandler, "/api/v1/rooms/{roomId}/speech")
                 .addInterceptors(handshakeInterceptor)
                 .setAllowedOriginPatterns("*")
                 .setHandshakeHandler(handshakeHandler);
@@ -169,7 +177,7 @@ class RoomWebSocketHandshakeInterceptor implements HandshakeInterceptor {
         if (referer == null) return false;
         try {
             URI referrer = URI.create(referer);
-            URI expected = URI.create(allowed.getFirst());
+            URI expected = URI.create(allowed.get(0));
             return expected.getScheme().equals(referrer.getScheme())
                     && expected.getAuthority().equals(referrer.getAuthority());
         } catch (IllegalArgumentException exception) {
@@ -188,7 +196,7 @@ class RoomWebSocketHandshakeInterceptor implements HandshakeInterceptor {
 
     private String roomId(URI uri) {
         java.util.regex.Matcher matcher = java.util.regex.Pattern
-                .compile("^/api/v1/rooms/([^/]+)/events/?$")
+                .compile("^/api/v1/rooms/([^/]+)/(?:events|speech)/?$")
                 .matcher(uri.getPath());
         return matcher.matches() ? matcher.group(1) : null;
     }

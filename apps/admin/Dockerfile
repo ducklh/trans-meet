@@ -4,8 +4,6 @@ WORKDIR /app
 COPY package.json package-lock.json tsconfig.base.json ./
 COPY packages/shared/package.json ./packages/shared/package.json
 COPY packages/translation-provider/package.json ./packages/translation-provider/package.json
-COPY apps/agent/package.json ./apps/agent/package.json
-COPY apps/parser/package.json ./apps/parser/package.json
 COPY apps/web/package.json ./apps/web/package.json
 COPY apps/admin/package.json ./apps/admin/package.json
 RUN --mount=type=cache,target=/root/.npm npm ci --no-audit --no-fund --maxsockets=1
