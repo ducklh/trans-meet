@@ -1,6 +1,6 @@
 const SPEECH_SAMPLE_RATE = 16_000;
 
-export function downsampleToPcm16k(channels: readonly Float32Array[], sampleRate: number): Int16Array {
+export function downsampleToPcm16k(channels, sampleRate) {
   if (channels.length === 0 || !Number.isFinite(sampleRate) || sampleRate < SPEECH_SAMPLE_RATE) {
     throw new Error("Audio must have at least one channel and a sample rate of 16 kHz or higher.");
   }
@@ -8,7 +8,6 @@ export function downsampleToPcm16k(channels: readonly Float32Array[], sampleRate
   if (channels.some((channel) => channel.length !== frameCount)) {
     throw new Error("Audio channel lengths do not match.");
   }
-
   const ratio = sampleRate / SPEECH_SAMPLE_RATE;
   const output = new Int16Array(Math.floor(frameCount / ratio));
   for (let outputIndex = 0; outputIndex < output.length; outputIndex += 1) {

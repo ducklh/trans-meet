@@ -1,0 +1,71 @@
+<!doctype html>
+<html lang="vi" xmlns:th="http://www.thymeleaf.org">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#0b0f17">
+  <title>Trans Meet</title>
+  <link rel="stylesheet" th:href="@{/css/workspace.css}">
+  <script type="module" th:src="@{/js/workspace.js}" defer></script>
+</head>
+<body>
+  <main id="auth-panel" class="auth-page" th:unless="${authenticated}">
+    <div class="auth-backdrop"></div>
+    <section class="auth-card">
+      <div class="brand auth-brand"><span class="brand-icon">T</span><span>Trans Meet</span></div>
+      <span class="section-kicker">GIAO TIẾP KHÔNG GIỚI HẠN</span>
+      <h1 id="auth-title">Chào mừng trở lại</h1>
+      <p>Dịch tin nhắn và trò chuyện cùng nhau.</p>
+      <form id="auth-form">
+        <label class="field">Email<input id="auth-email" type="email" autocomplete="email" required></label>
+        <label class="field" id="auth-password-field">Mật khẩu<input id="auth-password" type="password" autocomplete="current-password" minlength="12" maxlength="128" required><small>Tối thiểu 12 ký tự</small></label>
+        <button id="auth-submit" class="button primary full" type="submit">Đăng nhập →</button>
+      </form>
+      <div id="auth-message" class="notice" role="status" hidden></div>
+      <div class="auth-switch">
+        <button id="auth-mode-toggle" class="text-button" type="button">Chưa có tài khoản? Đăng ký</button>
+        <button id="auth-forgot" class="text-button" type="button">Quên mật khẩu?</button>
+      </div>
+      <small class="auth-privacy">Thông tin đăng nhập được bảo vệ bằng session cookie HttpOnly.</small>
+    </section>
+  </main>
+
+  <div id="workspace" class="app-shell" th:if="${authenticated}">
+    <aside class="sidebar">
+      <div class="brand"><span class="brand-icon">T</span><span>Trans Meet</span></div>
+      <div class="nav-label">WORKSPACE</div>
+      <button class="nav-item active" data-page="translate"><span>▤</span><span>Dịch tin nhắn</span></button>
+      <button class="nav-item" data-page="history"><span>◷</span><span>Lịch sử</span></button>
+      <button class="nav-item" data-page="rooms"><span>▣</span><span>Phòng họp</span></button>
+      <div class="sidebar-spacer"></div>
+      <button class="nav-item" data-action="language"><span>文</span><span>Ngôn ngữ mặc định</span></button>
+      <button class="nav-item" data-page="settings"><span>⚙</span><span>Tài khoản &amp; bảo mật</span></button>
+      <div class="profile">
+        <div class="avatar" th:text="${#strings.isEmpty(email) ? 'T' : #strings.substring(email, 0, 1).toUpperCase()}">T</div>
+        <div class="profile-meta"><strong id="user-email" th:text="${email}">user@example.com</strong><small id="user-verification" th:text="${emailVerified ? 'Tài khoản đã xác minh' : 'Chưa xác minh email'}">Tài khoản</small></div>
+        <button class="icon-button" data-action="logout" title="Đăng xuất" aria-label="Đăng xuất">↪</button>
+      </div>
+    </aside>
+    <main id="workspace-main" class="main">
+      <header class="topbar">
+        <div><span class="eyebrow">TRANS MEET / WORKSPACE</span><h1 id="page-title">Dịch tin nhắn</h1><p id="page-subtitle" class="workspace-subtitle"></p></div>
+        <div class="secure-pill"><span></span> Phiên được bảo vệ</div>
+      </header>
+      <div id="notice" class="notice" role="status" hidden></div>
+      <section id="page-view" aria-live="polite"></section>
+    </main>
+  </div>
+
+  <main id="action-panel" class="auth-page" hidden>
+    <section class="auth-card">
+      <div class="brand auth-brand"><span class="brand-icon">T</span><span>Trans Meet</span></div>
+      <h1 id="action-title"></h1><p id="action-message">Đang xử lý…</p>
+      <form id="reset-form" hidden>
+        <label class="field">Mật khẩu mới<input id="reset-password" type="password" minlength="12" maxlength="128" required></label>
+        <button class="button primary full">Cập nhật mật khẩu</button>
+      </form>
+      <a class="text-button" href="/">Quay lại đăng nhập</a>
+    </section>
+  </main>
+</body>
+</html>

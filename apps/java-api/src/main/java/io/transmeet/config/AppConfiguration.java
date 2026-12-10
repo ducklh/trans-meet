@@ -35,7 +35,7 @@ public class AppConfiguration {
                 registry.addMapping("/api/**")
                         .allowedOrigins(origins.toArray(String[]::new))
                         .allowedMethods("GET", "POST", "PATCH", "DELETE", "OPTIONS")
-                        .allowedHeaders("Content-Type", "X-CSRF-Token", "X-Internal-Token")
+                        .allowedHeaders("Content-Type", "X-CSRF-Token")
                         .allowCredentials(true)
                         .maxAge(600);
             }
@@ -49,8 +49,7 @@ public class AppConfiguration {
                 && properties.codespaces().domain() != null
                 && properties.codespaces().domain().matches("[a-z0-9.-]+")) {
             return List.of(
-                    "https://" + properties.codespaces().name() + "-3000." + properties.codespaces().domain(),
-                    "https://" + properties.codespaces().name() + "-3001." + properties.codespaces().domain());
+                    "https://" + properties.codespaces().name() + "-3000." + properties.codespaces().domain());
         }
         return java.util.stream.Stream.of(properties.appBaseUrl(), properties.adminBaseUrl())
                 .filter(value -> value != null && !value.isBlank())

@@ -1,30 +1,17 @@
 {
-  "name": "trans-meet",
+  "name": "trans-meet-ui-assets",
   "private": true,
-  "workspaces": [
-    "apps/web",
-    "apps/admin",
-    "packages/shared",
-    "packages/translation-provider"
-  ],
   "scripts": {
-    "build": "npm run build --workspace @trans-meet/shared && npm run build --workspace @trans-meet/translation-provider && npm run build --workspace @trans-meet/web && npm run build --workspace @trans-meet/admin",
-    "dev": "npm run dev --workspace @trans-meet/web",
-    "dev:admin": "npm run dev --workspace @trans-meet/admin",
-    "lint": "npm run lint --workspaces --if-present",
-    "typecheck": "npm run build --workspace @trans-meet/shared && npm run build --workspace @trans-meet/translation-provider && npm run typecheck --workspaces --if-present",
-    "test": "npm run test --workspaces --if-present",
-    "build:java": "mvn -f apps/java-api/pom.xml package",
+    "build": "npm run build:ui",
+    "build:ui": "vite build --config apps/java-api/frontend/vite.config.js",
+    "build:java": "npm run build:ui && mvn -f apps/java-api/pom.xml package",
     "test:java": "mvn -f apps/java-api/pom.xml test",
     "dev:java": "mvn -f apps/java-api/pom.xml spring-boot:run"
   },
-  "devDependencies": {
-    "typescript": "^5.9.3"
+  "dependencies": {
+    "livekit-client": "^2.15.6"
   },
-  "allowScripts": {
-    "argon2@0.41.1": true,
-    "esbuild@0.28.2": true,
-    "msgpackr-extract@3.0.7": true,
-    "protobufjs@7.6.6": true
+  "devDependencies": {
+    "vite": "^7.1.12"
   }
 }

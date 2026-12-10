@@ -3,6 +3,7 @@ node_modules/
 **/dist/
 **/.next/
 **/.vite/
+apps/java-api/src/main/resources/static/js/
 .env
 .env.*
 !.env.example

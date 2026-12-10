@@ -48,7 +48,7 @@ logging:
     org.springframework.web: INFO
 transmeet:
   app-base-url: ${APP_BASE_URL:http://localhost:3000}
-  admin-base-url: ${ADMIN_BASE_URL:http://localhost:3001}
+  admin-base-url: ${ADMIN_BASE_URL:http://localhost:3000}
   cookie-secure: ${COOKIE_SECURE:false}
   cookie-name: ${SESSION_COOKIE_NAME:transmeet}
   session-hours: 12

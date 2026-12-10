@@ -155,7 +155,7 @@ class BrowserSecurityFilter extends OncePerRequestFilter {
                 || !properties.codespaces().name().matches("[a-z0-9-]+")
                 || properties.codespaces().domain() == null
                 || !properties.codespaces().domain().matches("[a-z0-9.-]+")
-                || !("http://localhost:3000".equals(origin) || "http://localhost:3001".equals(origin))) {
+                || !"http://localhost:3000".equals(origin)) {
             return false;
         }
         String codespaceOrigin = allowedOrigins.get(0);

@@ -52,14 +52,14 @@ class AdminRequestSecurityTest {
     }
 
     @Test
-    void codespacesAdminDevOriginIsAllowedOnlyAsSameOrigin() throws Exception {
+    void codespacesUserDevOriginIsAllowedOnlyAsSameOrigin() throws Exception {
         AuthService auth = mock(AuthService.class);
         AuthSession session = new AuthSession();
         session.csrfHash = AuthService.hash("expected-token");
         UserEntity user = new UserEntity();
         when(auth.resolveSession(org.mockito.ArgumentMatchers.any())).thenReturn(new SessionContext(session, user));
         BrowserSecurityFilter filter = new BrowserSecurityFilter(properties(true), auth, new ObjectMapper());
-        MockHttpServletRequest request = request("http://localhost:3001");
+        MockHttpServletRequest request = request("http://localhost:3000");
         request.addHeader("Sec-Fetch-Site", "same-origin");
         request.addHeader("X-CSRF-Token", "expected-token");
         MockHttpServletResponse response = new MockHttpServletResponse();
